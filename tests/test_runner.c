@@ -1576,6 +1576,7 @@ int main(void)
     test_cov_mgr();
     test_cov_osubs();
     test_cov_netstore();
+    extern void test_webdav_all(void); test_webdav_all(); /* [WEBDAV] */
     test_cov_settings();
     test_cov_smbio();
     test_cov_pp();

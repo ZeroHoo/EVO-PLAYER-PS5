@@ -281,6 +281,7 @@ CORE_SRCS := \
     core/src/screens/StatefulScreen.cpp
 
 CORE_OBJS := $(CORE_SRCS:.cpp=.o)
+-include webdav.mk # [WEBDAV]
 
 RMLUI_SRCS := \
     ui_rml/src/evo_rmlui_render.cpp \
