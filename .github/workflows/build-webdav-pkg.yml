@@ -1,0 +1,60 @@
+name: Build EVO Player WebDAV PKG
+
+on:
+  push:
+    branches:
+      - feature/webdav
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-pkg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Ensure WebDAV thin hooks are applied
+        run: python3 scripts/apply-webdav-hooks.py --check
+
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android || true
+          df -h
+
+      - name: Build pinned PS5 dev Docker image
+        run: docker compose build ps5-dev
+
+      - name: Build & install FFmpeg 7.1.1 (minimal) into SDK volume
+        run: docker compose run --rm ps5-dev ./scripts/build-ffmpeg.sh --profile minimal --install
+
+      - name: Run host unit tests (including test_webdav_all)
+        run: docker compose run --rm ps5-dev ./tests/run_tests.sh
+
+      - name: Build & sign PS5 .pkg and .ffpfsc
+        run: docker compose run --rm ps5-dev ./scripts/package-app.sh --pkg --ffpfsc
+
+      - name: Prepare versioned release artifacts
+        run: |
+          VER="$(tr -d '[:space:]' < projects/evoplayer/VERSION)"
+          SHA="$(git rev-parse --short=7 HEAD)"
+          mkdir -p dist
+          cp -f output/app/PPSA99039.pkg "dist/EVOPlayer-${VER}-webdav-${SHA}.pkg"
+          if [ -f output/app/PPSA99039.ffpfsc ]; then
+            cp -f output/app/PPSA99039.ffpfsc "dist/EVOPlayer-${VER}-webdav-${SHA}.ffpfsc"
+          fi
+          sha256sum dist/* > dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload versioned PKG & FFPFSC artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: EVOPlayer-webdav-pkg
+          path: dist/
+          retention-days: 30
