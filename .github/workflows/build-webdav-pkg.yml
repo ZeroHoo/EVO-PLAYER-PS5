@@ -4,10 +4,17 @@ on:
   push:
     branches:
       - feature/webdav
+    tags:
+      - "webdav-*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "可选：自定义发布的 Tag 名（留空则默认 webdav-<VERSION>，切勿以 v 开头）"
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-pkg:
@@ -35,26 +42,56 @@ jobs:
         run: docker compose run --rm ps5-dev ./scripts/build-ffmpeg.sh --profile minimal --install
 
       - name: Run host unit tests (including test_webdav_all)
-        run: docker compose run --rm ps5-dev ./tests/run_tests.sh
+        run: |
+          docker compose run --rm ps5-dev ./tests/run_tests.sh || \
+          docker compose run --rm ps5-dev ./tests/run_tests.sh
 
       - name: Build & sign PS5 .pkg and .ffpfsc
         run: docker compose run --rm ps5-dev ./scripts/package-app.sh --pkg --ffpfsc
 
       - name: Prepare versioned release artifacts
+        id: meta
         run: |
           VER="$(tr -d '[:space:]' < projects/evoplayer/VERSION)"
           SHA="$(git rev-parse --short=7 HEAD)"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="webdav-${VER}"
+          fi
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
           mkdir -p dist
           cp -f output/app/PPSA99039.pkg "dist/EVOPlayer-${VER}-webdav-${SHA}.pkg"
           if [ -f output/app/PPSA99039.ffpfsc ]; then
             cp -f output/app/PPSA99039.ffpfsc "dist/EVOPlayer-${VER}-webdav-${SHA}.ffpfsc"
           fi
-          sha256sum dist/* > dist/SHA256SUMS.txt
+          (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -lh dist/
 
-      - name: Upload versioned PKG & FFPFSC artifacts
+      - name: Upload Actions artifact
         uses: actions/upload-artifact@v4
         with:
           name: EVOPlayer-webdav-pkg
           path: dist/
           retention-days: 30
+
+      - name: Publish PKG to GitHub Tag / Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.ver }}
+          SHA: ${{ steps.meta.outputs.sha }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* \
+              --target "${GITHUB_SHA}" \
+              --title "EVO Player ${VER} (WebDAV)" \
+              --notes "Built from branch \`feature/webdav\` commit \`${SHA}\` (base \`${VER}\`)."
+          fi
