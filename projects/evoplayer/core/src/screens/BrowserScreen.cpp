@@ -31,6 +31,7 @@
 #include <sys/time.h>
 
 #include "evo/services/NetworkStorageService.hpp"
+#include "evo/services/NetworkStorageWebDav.hpp" // [WEBDAV]
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -119,6 +120,11 @@ static bool parseAddAddress(const std::string& text) {
     NetworkShare d;
     d.protocol = proto;
     bool hasLogin = false;
+    if (isWebDavProtocol(proto)) { // [WEBDAV]
+        if (!parseWebDavUrl(t, d)) return false;
+        s_addDraft = d;
+        return !d.user.empty();
+    }
     if (proto == NetworkProtocol::SMB) {
         if (!NetworkStorageService::parseSmbUrl(t, d)) return false;
         hasLogin = !d.user.empty() && d.user != "guest";
@@ -205,6 +211,7 @@ static void OnAddPass(const char* text, void* userdata) {
 
 /* "192.168.0.10:4450/Movies" - the draft as the person typed it, no login. */
 static std::string draftAddressText() {
+    if (isWebDavProtocol(s_addDraft.protocol)) return formatWebDavDraftAddress(s_addDraft); // [WEBDAV]
     std::string a = s_addDraft.host;
     const int def = s_addDraft.protocol == NetworkProtocol::SMB ? 445 : 21;
     if (s_addDraft.port > 0 && s_addDraft.port != def) a += ":" + std::to_string(s_addDraft.port);
@@ -294,6 +301,7 @@ void BrowserScreen::handleAddFtpHost(const std::string& hostStr) {
 /* The name a server gets when nobody named it. A name that differs was typed
  * with Rename and survives an address edit. */
 static std::string autoShareName(const NetworkShare& s) {
+    if (isWebDavProtocol(s.protocol)) return autoWebDavShareName(s); // [WEBDAV]
     if (s.protocol == NetworkProtocol::SMB) return s.host + (s.startPath != "/" ? s.startPath : "");
     return s.host + (s.port != 21 ? (":" + std::to_string(s.port)) : "");
 }
@@ -2009,12 +2017,12 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
     if (s_addServerChooserOpen) {
         if (pressed & PadButtons::Up) {
             if (s_addServerChooserFocused > 0) s_addServerChooserFocused--;
-            else s_addServerChooserFocused = 1;
+            else s_addServerChooserFocused = 2; // [WEBDAV:chooser-up]
             evo_feedback(EVO_FB_MOVE);
             return true;
         }
         if (pressed & PadButtons::Down) {
-            if (s_addServerChooserFocused < 1) s_addServerChooserFocused++;
+            if (s_addServerChooserFocused < 2) /* [WEBDAV:chooser-down] */ s_addServerChooserFocused++;
             else s_addServerChooserFocused = 0;
             evo_feedback(EVO_FB_MOVE);
             return true;
@@ -2031,7 +2039,9 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
             s_addDraft.host.clear();
             s_addDraft.port = 0;
             s_addError.clear();
-            s_addDraft.protocol = s_addServerChooserFocused == 0 ? NetworkProtocol::SMB : NetworkProtocol::FTP;
+            s_addDraft.protocol = (s_addServerChooserFocused == 0) ? NetworkProtocol::SMB
+                                  : (s_addServerChooserFocused == 1) ? NetworkProtocol::FTP
+                                  : NetworkProtocol::WEBDAV; // [WEBDAV]
             evo_feedback(EVO_FB_OPEN);
             s_addPendingKb = ADDKB_ADDRESS;
             return true;
@@ -3159,9 +3169,9 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         params.action_menu_open = 1;
         params.action_menu_focused = s_addServerChooserFocused;
         params.action_menu_target = "+ Add Server";
-        params.action_target_sub = "SMB or FTP";
+        params.action_target_sub = "SMB, FTP or WebDAV"; // [WEBDAV]
         params.action_menu_eyebrow = "ADD SERVER  •  STEP 1";
-        params.action_menu_count = 2;
+        params.action_menu_count = 3; // [WEBDAV]
 
         params.action_menu_items[0].label = "Samba / Windows share (SMB)";
         params.action_menu_items[0].desc = "Connect via Samba / Windows share (SMB2/3)";
@@ -3172,6 +3182,11 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         params.action_menu_items[1].desc = "Connect via Network FTP";
         params.action_menu_items[1].icon_path = "../icons/icon_globe.png";
         params.action_menu_items[1].danger = 0;
+
+        params.action_menu_items[2].label = "WebDAV server"; // [WEBDAV]
+        params.action_menu_items[2].desc = "Connect via WebDAV (HTTP / HTTPS)";
+        params.action_menu_items[2].icon_path = "../icons/icon_globe.png";
+        params.action_menu_items[2].danger = 0;
 
         params.action_paste_enabled = 0;
         params.action_clipboard_info = nullptr;
