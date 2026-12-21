@@ -5,6 +5,7 @@ namespace evo {
 void NetArtFetcher::disconnect() {
     m_smb.disconnect();
     m_ftp.disconnect();
+    m_webdav.disconnect(); // [WEBDAV]
     m_ftpFor.clear();
 }
 
@@ -12,6 +13,11 @@ bool NetArtFetcher::fetch(const NetArtRequest& req, std::vector<uint8_t>& out) {
     out.clear();
     const NetworkShare& s = req.share;
 
+    if (s.protocol == NetworkProtocol::WEBDAV || s.protocol == NetworkProtocol::WEBDAVS) { // [WEBDAV]
+        const bool tls = (s.protocol == NetworkProtocol::WEBDAVS);
+        m_webdav.configure(s.host, s.port > 0 ? s.port : (tls ? 443 : 80), tls, s.user, s.password, 6);
+        return m_webdav.retrieveFile(req.path, MaxImageBytes, out, 6);
+    }
     if (s.protocol == NetworkProtocol::SMB) {
         std::string shareName, subPath;
         if (!SmbClient::splitShareAndPath(req.path, shareName, subPath)) return false;

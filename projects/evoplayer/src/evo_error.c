@@ -112,7 +112,9 @@ const char *evo_url_sanitize(const char *url, char *dst, size_t dst_len)
     if ((scheme_len == 3 && strncasecmp(scheme_start, "smb", 3) == 0) ||
         (scheme_len == 3 && strncasecmp(scheme_start, "ftp", 3) == 0) ||
         (scheme_len == 4 && strncasecmp(scheme_start, "http", 4) == 0) ||
-        (scheme_len == 5 && strncasecmp(scheme_start, "https", 5) == 0)) {
+        (scheme_len == 5 && strncasecmp(scheme_start, "https", 5) == 0) ||
+        (scheme_len == 6 && strncasecmp(scheme_start, "webdav", 6) == 0) || /* [WEBDAV] */
+        (scheme_len == 7 && strncasecmp(scheme_start, "webdavs", 7) == 0)) {
         is_target_scheme = 1;
     }
 

@@ -4,6 +4,7 @@
 #include "evo/services/FtpClient.hpp"
 #include "evo/services/NetworkStorageService.hpp"
 #include "evo/services/SmbClient.hpp"
+#include "evo/services/WebDavClient.hpp" // [WEBDAV]
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -33,6 +34,7 @@ public:
 private:
     SmbClient m_smb;
     FtpClient m_ftp;
+    WebDavClient m_webdav; // [WEBDAV]
     std::string m_ftpFor;   /* host:port:user the FTP control connection belongs to */
 };
 

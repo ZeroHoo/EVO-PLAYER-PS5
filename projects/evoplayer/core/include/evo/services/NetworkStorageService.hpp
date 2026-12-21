@@ -13,7 +13,9 @@ namespace evo {
 
 enum class NetworkProtocol {
     FTP = 0,
-    SMB = 1
+    SMB = 1,
+    WEBDAV = 2,   // [WEBDAV]
+    WEBDAVS = 3   // [WEBDAV]
 };
 
 struct NetworkShare {

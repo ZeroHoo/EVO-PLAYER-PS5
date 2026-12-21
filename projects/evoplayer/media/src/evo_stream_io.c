@@ -9,6 +9,7 @@
 #include "evo_direct_mem.h"
 #include "evo_parallel_io.h"
 #include "evo_smb_io.h"
+#include "evo_webdav_io.h" /* [WEBDAV] */
 #include "evo_error.h"
 #include "evo_playlist_sniff.h"
 
@@ -480,7 +481,8 @@ int evo_stream_io_open(const char *path,
     ctx->is_network = (strncmp(path, "http://", 7) == 0 ||
                        strncmp(path, "https://", 8) == 0 ||
                        strncmp(path, "ftp://", 6) == 0 ||
-                       strncmp(path, "smb://", 6) == 0);
+                       strncmp(path, "smb://", 6) == 0 ||
+                      evo_webdav_is_url(path)); /* [WEBDAV] */
     snprintf(ctx->media_path, sizeof(ctx->media_path), "%s", path);
 
     size_t ring_size = (cfg && cfg->ring_buffer_size > 0) ? cfg->ring_buffer_size : EVO_STREAM_DEFAULT_RING_SIZE;
@@ -503,8 +505,17 @@ int evo_stream_io_open(const char *path,
     av_dict_set(&opts, "analyzeduration", "4000000", 0);
     av_dict_set(&opts, "buffer_size", buf_size_str, 0);
 
+    char wd_url[2048] = {0}; /* [WEBDAV] */
+    char wd_hdrs[1024] = {0};
+    const char *open_path = path;
+    const char *open_hdrs = evo_stream_headers;
+    if (evo_webdav_is_url(path) && evo_webdav_resolve_stream(path, wd_url, sizeof(wd_url), wd_hdrs, sizeof(wd_hdrs)) == 0) {
+        open_path = wd_url;
+        if (wd_hdrs[0]) open_hdrs = wd_hdrs;
+    }
     if (ctx->is_network) {
-        evo_stream_io_apply_network_options(&opts, path);
+        evo_stream_io_apply_network_options(&opts, open_path);
+        if (wd_hdrs[0]) av_dict_set(&opts, "headers", wd_hdrs, 0); /* [WEBDAV] */
     } else if (!evo_ntfs_is_url(path)) {
         /* Prime the kernel storage controller for sequential read-ahead */
         SIO_BC("P8_01c_PREFETCH", "open+fadvise");
@@ -556,9 +567,9 @@ int evo_stream_io_open(const char *path,
      * FFmpeg's own reader for small files, playlists and hosts without byte
      * ranges, which is what every source used before.
      */
-    if (ctx->is_network && !evo_stream_io_url_is_playlist(path) &&
-        strncmp(path, "http", 4) == 0) {
-        ctx->pio = evo_pio_open(path, evo_stream_headers, evo_stream_user_agent);
+    if (ctx->is_network && !evo_stream_io_url_is_playlist(open_path) &&
+        strncmp(open_path, "http", 4) == 0) { /* [WEBDAV] */
+        ctx->pio = evo_pio_open(open_path, open_hdrs, evo_stream_user_agent);
         if (ctx->pio) {
             fmt->pb = evo_pio_avio(ctx->pio);
             fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
@@ -593,7 +604,7 @@ int evo_stream_io_open(const char *path,
         }
     }
 
-    int rc = avformat_open_input(&fmt, path, NULL, &opts);
+    int rc = avformat_open_input(&fmt, open_path, NULL, &opts); /* [WEBDAV] */
     /* avformat_open_input frees and NULLs *fmt on failure, including on an
      * interrupted open, so there is nothing left to clean up here. */
     evo_stream_io_set_deadline(ctx, 0.0);

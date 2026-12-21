@@ -1,4 +1,5 @@
 #include "evo/services/NetworkStorageService.hpp"
+#include "evo/services/NetworkStorageWebDav.hpp" // [WEBDAV]
 #include "evo/services/NetArtSidecar.hpp"
 #include "evo_data_path.h"
 #include "evo_smb_io.h"
@@ -98,6 +99,7 @@ void* urlProbeEntry(void* arg) {
 bool NetworkStorageService::parseServerUrl(const std::string& url, std::string& host, int& port, bool& ftp) {
     if (url.compare(0, 6, "smb://") == 0) { ftp = false; port = 445; }
     else if (url.compare(0, 6, "ftp://") == 0) { ftp = true; port = 21; }
+    else if (parseWebDavServerUrl(url, host, port)) { ftp = false; return true; } // [WEBDAV]
     else return false;
 
     /* scheme://[user[:pass]@]host[:port]/... */
@@ -236,8 +238,10 @@ void NetworkStorageService::loadConfig() {
                     if (jId && jId->valuestring) share.id = jId->valuestring;
                     if (jName && jName->valuestring) share.name = jName->valuestring;
                     if (jProto && jProto->valuestring) {
-                        share.protocol = (std::strcmp(jProto->valuestring, "smb") == 0)
+                        if (!webDavProtocolFromJson(jProto->valuestring, share.protocol)) { // [WEBDAV]
+                            share.protocol = (std::strcmp(jProto->valuestring, "smb") == 0)
                             ? NetworkProtocol::SMB : NetworkProtocol::FTP;
+                        }
                     }
                     if (jHost && jHost->valuestring) share.host = jHost->valuestring;
                     if (jPort && cJSON_IsNumber(jPort)) share.port = jPort->valueint;
@@ -301,7 +305,7 @@ void NetworkStorageService::saveConfig() {
 
         cJSON_AddStringToObject(item, "id", s.id.c_str());
         cJSON_AddStringToObject(item, "name", s.name.c_str());
-        cJSON_AddStringToObject(item, "protocol", (s.protocol == NetworkProtocol::SMB) ? "smb" : "ftp");
+        cJSON_AddStringToObject(item, "protocol", webDavProtocolToJson(s.protocol)); // [WEBDAV]
         cJSON_AddStringToObject(item, "host", s.host.c_str());
         cJSON_AddNumberToObject(item, "port", s.port);
         cJSON_AddStringToObject(item, "user", s.user.c_str());
@@ -395,6 +399,7 @@ std::string NetworkStorageService::buildMediaUrl(const NetworkShare& share, cons
         cleanPath = "/" + cleanPath;
     }
 
+    if (isWebDavProtocol(share.protocol)) { return buildWebDavMediaUrl(share, cleanPath); } // [WEBDAV]
     if (share.protocol == NetworkProtocol::SMB) {
         std::string creds;
         if (!share.user.empty() && share.user != "anonymous" && share.user != "guest") {
@@ -451,6 +456,7 @@ std::string NetworkStorageService::attachCredentials(const std::string& url, con
     int defaultPort = 0;
     size_t prefixLen = 0;
 
+    if (url.rfind("webdav://", 0) == 0 || url.rfind("webdavs://", 0) == 0) { return attachWebDavCredentials(url, shares); } // [WEBDAV]
     if (url.rfind("smb://", 0) == 0) {
         proto = NetworkProtocol::SMB;
         defaultPort = 445;
@@ -651,6 +657,7 @@ bool NetworkStorageService::parseSmbUrl(const std::string& url, NetworkShare& ou
 }
 
 std::string NetworkStorageService::buildEditUrl(const NetworkShare& share) {
+    if (isWebDavProtocol(share.protocol)) return buildWebDavEditUrl(share); // [WEBDAV]
     if (share.protocol == NetworkProtocol::SMB) {
         std::string creds;
         if (!share.user.empty() && share.user != "guest") {
@@ -894,7 +901,8 @@ bool NetworkStorageService::listEntries(const std::string& shareId, const std::s
         }
         attachSidecars(*share, outEntries, remote, sizes, mtimes);
         return true;
-    } else if (share->protocol == NetworkProtocol::SMB) {
+    } else if (isWebDavProtocol(share->protocol)) { return listWebDavEntries(*share, remotePath, *this, outEntries, outError); } // [WEBDAV]
+ if (share->protocol == NetworkProtocol::SMB) {
         std::string targetPath = remotePath.empty() ? share->startPath : remotePath;
         if (targetPath.empty()) targetPath = "/";
 
@@ -985,6 +993,7 @@ bool NetworkStorageService::listEntries(const std::string& shareId, const std::s
 }
 
 NetworkTestResult NetworkStorageService::testConnection(const NetworkShare& share) {
+    if (isWebDavProtocol(share.protocol)) return testWebDavConnection(share); // [WEBDAV]
     const int effectivePort = share.port > 0 ? share.port : (share.protocol == NetworkProtocol::SMB ? 445 : 21);
 
     if (probeReachable(share.host, effectivePort, 2500) < 0) {
