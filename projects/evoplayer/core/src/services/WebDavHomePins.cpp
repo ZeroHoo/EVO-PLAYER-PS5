@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sys/stat.h>
 #include <time.h>
@@ -231,13 +232,13 @@ bool WebDavHomePins::saveRawPins(const std::vector<WebDavHomePin>& pins) {
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) {
         EVO_LOGE("webdav", "cannot save %s (errno %d)", path.c_str(), errno);
-        cJSON_free(rendered);
+        std::free(rendered);
         return false;
     }
     const size_t n = std::strlen(rendered);
     const size_t put = std::fwrite(rendered, 1, n, f);
     const int closeRc = std::fclose(f);
-    cJSON_free(rendered);
+    std::free(rendered);
 
     if (closeRc == 0 && put == n) {
         struct stat st;
