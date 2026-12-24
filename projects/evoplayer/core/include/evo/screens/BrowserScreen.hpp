@@ -76,6 +76,8 @@ public:
     void render(uint32_t* framebuffer, int width, int height) override;
     void resetSelection();
     void setSource(int sourceIndex);
+    void openWebDavFolder(const std::string& shareId, const std::string& remotePath); // [WEBDAV:home-pin]
+    bool handleWebDavHomePinToggle(); // [WEBDAV:home-pin]
     void setSearchQuery(const std::string& query);
     void handleAddFtpHost(const std::string& hostStr);
     void handleAddSmbHost(const std::string& hostStr);

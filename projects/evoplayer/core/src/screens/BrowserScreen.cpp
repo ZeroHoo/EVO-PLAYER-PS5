@@ -32,6 +32,7 @@
 
 #include "evo/services/NetworkStorageService.hpp"
 #include "evo/services/NetworkStorageWebDav.hpp" // [WEBDAV]
+#include "evo/services/WebDavHomePins.hpp" // [WEBDAV:home-pin]
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -1679,7 +1680,7 @@ void BrowserScreen::onEnter() {
         }
         m_returnFocusPath.clear();
     }
-    if (m_items.empty()) {
+    if (m_items.empty() && !(m_activeSource == 2 && !m_networkShareId.empty())) { // [WEBDAV:home-pin]
         m_focusPane = BrowserFocusPane::Sidebar;
     } else if (!evo_jailbreak_is_open() && (m_activeSource == 0 || m_activeSource == 1)) {
         m_focusPane = BrowserFocusPane::Sidebar;
@@ -1717,6 +1718,65 @@ void BrowserScreen::onExit() {
     if (browser) {
         browser->saveLastFolder();
     }
+}
+
+void BrowserScreen::openWebDavFolder(const std::string& shareId, const std::string& remotePath) { // [WEBDAV:home-pin]
+    m_activeSource = 2;
+    m_sidebarIndex = 2;
+    m_focusPane = BrowserFocusPane::Grid;
+    m_categoryFilter = -1;
+    m_filterIndex = 0;
+    m_isSearching = false;
+    m_searchQuery.clear();
+    m_returnFocusPath.clear();
+    m_networkShareId = shareId;
+    m_networkRemotePath = remotePath.empty() ? "/" : remotePath;
+    if (const auto* share = NetworkStorageService::getInstance().getShare(shareId)) {
+        if (isWebDavProtocol(share->protocol)) {
+            m_networkRemotePath = WebDavHomePins::toBrowserRemotePath(*share, m_networkRemotePath);
+        }
+    }
+    m_netKey.clear();
+    m_netState = NetListState::Idle;
+    m_netEntries.clear();
+    m_netError.clear();
+    resetSelection();
+}
+
+bool BrowserScreen::handleWebDavHomePinToggle() { // [WEBDAV:home-pin]
+    if (m_activeSource != 2) return false;
+    auto& ns = NetworkStorageService::getInstance();
+    if (m_networkShareId.empty()) {
+        if (m_selectedIndex < 0 || m_selectedIndex >= static_cast<int>(m_items.size())) return false;
+        const auto& item = m_items[static_cast<size_t>(m_selectedIndex)];
+        if (item.fullPath.rfind("netshare://", 0) != 0) return false;
+        const std::string sid = item.fullPath.substr(11);
+        if (sid == "add_server" || sid == "add" || sid == "add_smb") return false;
+        const auto* share = ns.getShare(sid);
+        if (!share || !isWebDavProtocol(share->protocol)) return false;
+        const bool pinned = WebDavHomePins::togglePin(*share, "/", share->name);
+        toast(pinned ? "PINNED TO HOME" : "UNPINNED FROM HOME", share->name.c_str());
+        evo_feedback(EVO_FB_CONFIRM);
+        return true;
+    }
+    const auto* share = ns.getShare(m_networkShareId);
+    if (!share || !isWebDavProtocol(share->protocol)) return false;
+    std::string targetRel = m_networkRemotePath.empty() ? "/" : m_networkRemotePath;
+    std::string label;
+    if (m_selectedIndex >= 0 && m_selectedIndex < static_cast<int>(m_items.size())) {
+        const auto& item = m_items[static_cast<size_t>(m_selectedIndex)];
+        if (item.category == FileCategory::Folder && !item.name.empty() && item.name != "..") {
+            if (targetRel == "/" || targetRel.empty()) targetRel = "/" + item.name;
+            else targetRel = targetRel + "/" + item.name;
+            label = item.name;
+        }
+    }
+    const std::string fullPath = WebDavHomePins::resolveSharePath(*share, targetRel);
+    if (label.empty()) label = WebDavHomePins::defaultPinLabel(share->name, fullPath);
+    const bool pinned = WebDavHomePins::togglePin(*share, fullPath, label);
+    toast(pinned ? "PINNED TO HOME" : "UNPINNED FROM HOME", label.c_str());
+    evo_feedback(EVO_FB_CONFIRM);
+    return true;
 }
 
 void BrowserScreen::openSearch() {
@@ -2150,6 +2210,7 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
             m_removeShareConfirmOpen = false;
             if (m_removeShareConfirmButton == 1) { // Confirm Remove
                 NetworkStorageService::getInstance().removeShare(m_removeShareId);
+                WebDavHomePins::removePinsForShare(m_removeShareId); // [WEBDAV:home-pin]
                 toast("SERVER REMOVED", m_removeShareName.c_str());
                 evo_feedback(EVO_FB_CONFIRM);
                 rebuildItems();
@@ -3219,8 +3280,9 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         params.action_menu_target = m_serverMenuShareName.c_str();
         const auto* share = NetworkStorageService::getInstance().getShare(m_serverMenuShareId);
         const bool isSmb = (share && share->protocol == NetworkProtocol::SMB);
-        params.action_target_sub = isSmb ? "Windows Share (SMB)" : "FTP Server";
-        params.action_menu_eyebrow = isSmb ? "OPTIONS  •  SMB SHARE" : "OPTIONS  •  FTP SERVER";
+        const bool isWebDav = (share && isWebDavProtocol(share->protocol)); // [WEBDAV:home-pin]
+        params.action_target_sub = isWebDav ? "WebDAV Server" : (isSmb ? "Windows Share (SMB)" : "FTP Server");
+        params.action_menu_eyebrow = isWebDav ? "OPTIONS • WEBDAV" : (isSmb ? "OPTIONS  •  SMB SHARE" : "OPTIONS  •  FTP SERVER");
         params.action_menu_count = 6;
 
         params.action_menu_items[0].label = "Open";

@@ -32,6 +32,7 @@ struct NetworkShare {
     std::vector<std::string> chosenShares;
     // fetch cover art from this source (turn off for slow links)
     bool art = true;
+    bool pinToHome = false; // [WEBDAV:home-pin]
 };
 
 enum class NetworkTestStage { Ok, Address, Login, Share, Folder };
@@ -57,6 +58,7 @@ public:
 
     const std::vector<NetworkShare>& getShares() const { return m_shares; }
     const NetworkShare* getShare(const std::string& id) const;
+    const std::vector<NetworkShare>& getWebDavAllShares() const { return m_shares; } // [WEBDAV:home-pin]
     void addShare(const NetworkShare& share);
     void removeShare(const std::string& id);
 

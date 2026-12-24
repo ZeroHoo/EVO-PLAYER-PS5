@@ -263,6 +263,10 @@ void NetworkStorageService::loadConfig() {
                     if (jArt && cJSON_IsBool(jArt)) {
                         share.art = cJSON_IsTrue(jArt);
                     }
+                    cJSON* jPin = cJSON_GetObjectItem(item, "pinToHome"); // [WEBDAV:home-pin]
+                    if (jPin && cJSON_IsBool(jPin)) {
+                        share.pinToHome = cJSON_IsTrue(jPin);
+                    }
 
                     if (!share.id.empty() && !share.host.empty()) {
                         m_shares.push_back(std::move(share));
@@ -327,6 +331,9 @@ void NetworkStorageService::saveConfig() {
 
         if (!s.art) {
             cJSON_AddItemToObject(item, "art", cJSON_CreateFalse());
+        }
+        if (s.pinToHome) { // [WEBDAV:home-pin]
+            cJSON_AddItemToObject(item, "pinToHome", cJSON_CreateTrue());
         }
 
         cJSON_AddItemToArray(root, item);

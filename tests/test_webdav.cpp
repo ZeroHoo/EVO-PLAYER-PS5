@@ -17,6 +17,7 @@
 
 #include "evo/services/WebDavClient.hpp"
 #include "evo/services/NetworkStorageWebDav.hpp"
+#include "evo/services/WebDavHomePins.hpp"
 #include "evo/services/NetworkStorageService.hpp"
 #include "evo_webdav_io.h"
 
@@ -402,12 +403,86 @@ static void test_mock_server_propfind_and_302_strip(void) {
     WD_TEST_PASS();
 }
 
+
+static void test_webdav_home_pins(void) {
+    WD_TEST_START("WebDAV: Home Pins (JSON + Share Flag + Subdir Toggle)");
+
+    auto& ns = evo::NetworkStorageService::getInstance();
+    const std::string pinsFile = evo::WebDavHomePins::pinsFilePath();
+    std::remove(pinsFile.c_str());
+    evo::WebDavHomePins::invalidateCache();
+
+    evo::NetworkShare s;
+    s.id = "wd_home_test";
+    s.name = "Alist NAS";
+    s.protocol = evo::NetworkProtocol::WEBDAVS;
+    s.host = "nas.local";
+    s.port = 5244;
+    s.user = "lin";
+    s.password = "secret";
+    s.startPath = "/dav";
+    s.pinToHome = false;
+    ns.addShare(s);
+
+    /* 1. Path normalization & browser-relative path conversion (prevents double-back) */
+    WD_ASSERT(evo::WebDavHomePins::resolveSharePath(s, "/") == "/dav", "root resolve failed");
+    WD_ASSERT(evo::WebDavHomePins::resolveSharePath(s, "/电影/4K") == "/dav/电影/4K", "relative resolve failed");
+    WD_ASSERT(evo::WebDavHomePins::resolveSharePath(s, "/dav/电影/4K") == "/dav/电影/4K", "absolute resolve failed");
+    WD_ASSERT(evo::WebDavHomePins::toBrowserRemotePath(s, "/dav/电影/4K") == "/电影/4K", "browser relative strip failed");
+    WD_ASSERT(evo::WebDavHomePins::toBrowserRemotePath(s, "/dav") == "/", "browser root strip failed");
+    WD_ASSERT(evo::WebDavHomePins::defaultPinLabel(s.name, "/dav/电影/4K") == "4K", "default leaf label failed");
+
+    /* 2. Toggle subdirectory pin -> writes evo_webdav_home_pins.json */
+    WD_ASSERT(evo::WebDavHomePins::togglePin(s, "/电影/4K", "4K 电影") == true, "pin subdir failed");
+    WD_ASSERT(evo::WebDavHomePins::isPinned(s, "/dav/电影/4K") == true, "isPinned subdir failed");
+
+    auto active = evo::WebDavHomePins::collectActivePins();
+    bool foundSub = false;
+    for (const auto& p : active) {
+        if (p.shareId == s.id && p.fullPath == "/dav/电影/4K") {
+            foundSub = (p.browserRemotePath == "/电影/4K" && p.title == "4K 电影" && !p.fromShareFlag);
+        }
+    }
+    WD_ASSERT(foundSub, "resolved subdir pin missing or mismatched");
+
+    /* 3. Toggle share root pin -> sets pinToHome=true on NetworkShare (evo_network_shares.json) */
+    WD_ASSERT(evo::WebDavHomePins::togglePin(s, "/", s.name) == true, "pin share root failed");
+    const auto* updatedShare = ns.getShare(s.id);
+    WD_ASSERT(updatedShare && updatedShare->pinToHome == true, "share.pinToHome should be true");
+    WD_ASSERT(evo::WebDavHomePins::isPinned(*updatedShare, "/dav") == true, "isPinned root failed");
+
+    active = evo::WebDavHomePins::collectActivePins();
+    int countForShare = 0;
+    for (const auto& p : active) {
+        if (p.shareId == s.id) countForShare++;
+    }
+    WD_ASSERT(countForShare == 2, "expected 2 active pins (subdir + root)");
+
+    /* 4. Unpin subdir & unpin root */
+    WD_ASSERT(evo::WebDavHomePins::unpin(s.id, "/dav/电影/4K") == true, "unpin subdir failed");
+    WD_ASSERT(evo::WebDavHomePins::isPinned(*updatedShare, "/dav/电影/4K") == false, "subdir still pinned");
+    WD_ASSERT(evo::WebDavHomePins::togglePin(*updatedShare, "/dav", s.name) == false, "unpin root toggle failed");
+    updatedShare = ns.getShare(s.id);
+    WD_ASSERT(updatedShare && updatedShare->pinToHome == false, "share.pinToHome should be false after unpin");
+
+    /* 5. Re-pin subdir and verify removePinsForShare cleans up on server deletion */
+    WD_ASSERT(evo::WebDavHomePins::togglePin(*updatedShare, "/dav/剧集", "追剧") == true, "re-pin subdir failed");
+    evo::WebDavHomePins::removePinsForShare(s.id);
+    ns.removeShare(s.id);
+    WD_ASSERT(evo::WebDavHomePins::loadRawPins(true).empty(), "removePinsForShare did not clean pins");
+    std::remove(pinsFile.c_str());
+    evo::WebDavHomePins::invalidateCache();
+
+    WD_TEST_PASS();
+}
+
 } // namespace
 
 extern "C" void test_webdav_all(void) {
     test_xml_multinamespace_and_entities();
     test_url_parsing_and_credentials();
     test_mock_server_propfind_and_302_strip();
+    test_webdav_home_pins();
 }
 
 #ifdef EVO_WEBDAV_STANDALONE_MAIN

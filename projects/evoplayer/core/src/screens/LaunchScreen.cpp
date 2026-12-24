@@ -4,6 +4,7 @@
 #include "evo/screens/BrowserScreen.hpp"
 #include "evo/Application.hpp"
 #include "evo/services/NetworkStorageService.hpp"
+#include "evo/services/WebDavHomePins.hpp" // [WEBDAV:home-pin]
 #include "evo_rmlui_bridge.h"
 #include "evo_cast_receiver.h"
 #include "evo_recent.h"
@@ -61,6 +62,34 @@ const LibTile* libraryTiles() {
 
 int libraryTileCount() {
     return EVO_ENABLE_EMBY ? 6 : 5;
+}
+
+struct HomeLibrarySlot { // [WEBDAV:home-pin]
+    std::string title;
+    std::string detail;
+    std::string icon;
+    LibAction action = LIB_BROWSE;
+    bool isWebDavPin = false;
+    std::string shareId;
+    std::string fullPath;
+    std::string browserRemotePath;
+};
+
+std::vector<HomeLibrarySlot> buildHomeLibrarySlots() {
+    std::vector<HomeLibrarySlot> slots;
+    const LibTile* base = libraryTiles();
+    const int baseCount = libraryTileCount();
+    if (baseCount > 0) {
+        slots.push_back({ base[0].title, base[0].detail, base[0].icon, base[0].action, false, \"\", \"\", \"\" });
+    }
+    const auto pins = WebDavHomePins::collectActivePins();
+    for (const auto& pin : pins) {
+        slots.push_back({ pin.title, pin.detail, \"../icons/icon_folder.png\", LIB_BROWSE, true, pin.shareId, pin.fullPath, pin.browserRemotePath });
+    }
+    for (int i = 1; i < baseCount; ++i) {
+        slots.push_back({ base[i].title, base[i].detail, base[i].icon, base[i].action, false, \"\", \"\", \"\" });
+    }
+    return slots;
 }
 
 } // namespace
@@ -194,7 +223,7 @@ void LaunchScreen::navigate(int dx, int dy) {
     } else if (m_selectedRow == 1) {
         maxCol = (recent_file_count > 0) ? std::min(recent_file_count - 1, EVO_RMLUI_TILES - 1) : 0;
     } else if (m_selectedRow == 2) {
-        maxCol = 5;
+        maxCol = std::max(0, static_cast<int>(buildHomeLibrarySlots().size()) - 1); // [WEBDAV:home-pin]
     }
 
     if (dx != 0) {
@@ -244,14 +273,23 @@ void LaunchScreen::activateSelection() {
         // Library shelf navigation. Dispatch on the tile's action rather than
         // its column, so hiding a tile cannot silently shift what the ones
         // after it do.
-        if (m_selectedCol < 0 || m_selectedCol >= libraryTileCount())
+        const auto slots = buildHomeLibrarySlots(); // [WEBDAV:home-pin]
+        if (m_selectedCol < 0 || m_selectedCol >= static_cast<int>(slots.size()))
             return;
-        switch (libraryTiles()[m_selectedCol].action) {
+        const auto& chosenSlot = slots[static_cast<size_t>(m_selectedCol)];
+        if (chosenSlot.isWebDavPin) {
+            if (auto bs = dynamic_cast<BrowserScreen*>(screenMgr->getScreen(ScreenId::UsbBrowser))) {
+                bs->openWebDavFolder(chosenSlot.shareId, chosenSlot.browserRemotePath);
+            }
+            screenMgr->navigateTo(ScreenId::UsbBrowser);
+            return;
+        }
+        switch (chosenSlot.action) {
             case LIB_BROWSE:
             case LIB_RECENT:
             case LIB_FAVORITES: {
-                const int src = (libraryTiles()[m_selectedCol].action == LIB_BROWSE) ? 0
-                              : (libraryTiles()[m_selectedCol].action == LIB_RECENT) ? 4
+                const int src = (chosenSlot.action == LIB_BROWSE) ? 0
+                                  : (chosenSlot.action == LIB_RECENT) ? 4
                               : 3;
                 if (auto bs = dynamic_cast<BrowserScreen*>(screenMgr->getScreen(ScreenId::UsbBrowser))) {
                     bs->setSource(src);
@@ -312,6 +350,19 @@ bool LaunchScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
             openRemoveConfirm(0);
         } else if (m_selectedRow == 1) {
             openRemoveConfirm(m_selectedCol);
+        } else if (m_selectedRow == 2) { // [WEBDAV:home-pin]
+            const auto slots = buildHomeLibrarySlots();
+            if (m_selectedCol >= 0 && m_selectedCol < static_cast<int>(slots.size()) &&
+                slots[static_cast<size_t>(m_selectedCol)].isWebDavPin) {
+                const auto& s = slots[static_cast<size_t>(m_selectedCol)];
+                WebDavHomePins::unpin(s.shareId, s.fullPath);
+                toast(\"UNPINNED FROM HOME\", s.title.c_str());
+                evo_feedback(EVO_FB_CONFIRM);
+                const int nextTotal = static_cast<int>(buildHomeLibrarySlots().size());
+                if (m_selectedCol >= nextTotal && nextTotal > 0) m_selectedCol = nextTotal - 1;
+            } else {
+                evo_feedback(EVO_FB_BOUNDARY);
+            }
         } else {
             evo_feedback(EVO_FB_BOUNDARY);
         }
@@ -513,16 +564,26 @@ void LaunchScreen::render(uint32_t* framebuffer, int width, int height) {
     // Library shelf (System sections). One table rather than parallel arrays,
     // so a disabled feature drops out of the shelf and out of its activation
     // switch together - see libraryTiles() and EVO_ENABLE_EMBY.
-    const LibTile* lib = libraryTiles();
-    params.library_visible = libraryTileCount();
-
+    static std::vector<HomeLibrarySlot> s_homeSlots; // [WEBDAV:home-pin]
+    s_homeSlots = buildHomeLibrarySlots();
+    const int totalSlots = static_cast<int>(s_homeSlots.size());
+    if (m_selectedRow == 2 && m_selectedCol >= totalSlots && totalSlots > 0) {
+        m_selectedCol = totalSlots - 1;
+    }
+    int winStart = 0;
+    if (totalSlots > EVO_RMLUI_TILES && m_selectedRow == 2 && m_selectedCol >= EVO_RMLUI_TILES) {
+        winStart = m_selectedCol - EVO_RMLUI_TILES + 1;
+        if (winStart + EVO_RMLUI_TILES > totalSlots) winStart = totalSlots - EVO_RMLUI_TILES;
+    }
+    params.library_visible = std::min(totalSlots - winStart, EVO_RMLUI_TILES);
     for (int i = 0; i < params.library_visible; ++i) {
-        params.library[i].title = lib[i].title;
-        params.library[i].detail = lib[i].detail;
-        params.library[i].icon_path = lib[i].icon;
+        const int idx = winStart + i;
+        params.library[i].title = s_homeSlots[static_cast<size_t>(idx)].title.c_str();
+        params.library[i].detail = s_homeSlots[static_cast<size_t>(idx)].detail.c_str();
+        params.library[i].icon_path = s_homeSlots[static_cast<size_t>(idx)].icon.c_str();
         params.library[i].progress = -1;
         params.library[i].art = nullptr;
-        params.library[i].is_focused = (!railFocused && m_selectedRow == 2 && m_selectedCol == i);
+        params.library[i].is_focused = (!railFocused && m_selectedRow == 2 && m_selectedCol == idx);
     }
 
     fillHomeTips(params);

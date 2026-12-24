@@ -19,6 +19,8 @@ git add \
     projects/evoplayer/core/src/services/WebDavClient.cpp \
     projects/evoplayer/core/include/evo/services/NetworkStorageWebDav.hpp \
     projects/evoplayer/core/src/services/NetworkStorageWebDav.cpp \
+    projects/evoplayer/core/include/evo/services/WebDavHomePins.hpp \
+    projects/evoplayer/core/src/services/WebDavHomePins.cpp \
     projects/evoplayer/media/include/evo_webdav_io.h \
     projects/evoplayer/media/src/evo_webdav_io.c \
     projects/evoplayer/webdav.mk \
@@ -28,7 +30,7 @@ git add \
     scripts/commit-webdav-stack.sh \
     .github/workflows/build-webdav-pkg.yml \
     WEBDAV_IMPLEMENTATION.md
-git commit -m "webdav: add standalone WebDavClient, evo_webdav_io, tests and CI workflow"
+git commit -m "webdav: add standalone WebDavClient, HomePins, evo_webdav_io, tests and CI"
 
 # Commit 2: Build and host test wiring
 git add \
@@ -47,15 +49,9 @@ git add \
     projects/evoplayer/src/evo_error.c
 git commit -m "webdav: hook NetworkStorageService, NetArtFetcher and evo_stream_io"
 
-# Commit 4: BrowserScreen UI hooks isolated in last commit
-git add projects/evoplayer/core/src/screens/BrowserScreen.cpp
-git commit -m "webdav: add BrowserScreen Add/Edit Server hooks"
-
-echo ""
-echo "Done! 4-commit stack ready on ${BRANCH}."
-echo "Push to GitHub:"
-echo "  git push -u origin ${BRANCH}"
-echo ""
-echo "Future upstream sync (low-conflict rebase):"
-echo "  git remote add upstream https://github.com/sainsaji/EVO-PLAYER-PS5.git 2>/dev/null || true"
-echo "  git fetch upstream && git rebase upstream/main"
+# Commit 4: BrowserScreen & LaunchScreen UI hooks isolated in last commit
+git add \
+    projects/evoplayer/core/include/evo/screens/BrowserScreen.hpp \
+    projects/evoplayer/core/src/screens/BrowserScreen.cpp \
+    projects/evoplayer/core/src/screens/LaunchScreen.cpp
+git commit -m "webdav: add BrowserScreen and Home LaunchScreen pin hooks"

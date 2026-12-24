@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "可选：自定义发布的 Tag 名（留空则默认 webdav-<VERSION>，切勿以 v 开头）"
+        description: "可选：自定义发布的 Tag 名（留空默认 webdav-<VERSION>，切勿以 v 开头）"
         required: false
         default: ""
 

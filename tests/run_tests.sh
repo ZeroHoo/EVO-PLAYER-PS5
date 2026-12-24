@@ -99,6 +99,7 @@ SRCS=(
     "${CORE}/src/services/NetworkStorageService.cpp"
     "${CORE}/src/services/WebDavClient.cpp" # [WEBDAV]
     "${CORE}/src/services/NetworkStorageWebDav.cpp" # [WEBDAV]
+    "${CORE}/src/services/WebDavHomePins.cpp" # [WEBDAV:home-pin]
     "${MEDIA}/src/evo_webdav_io.c" # [WEBDAV]
     "${REPO_ROOT}/tests/test_webdav.cpp" # [WEBDAV]
     "${REPO_ROOT}/tests/test_cov_netstore.cpp"   # fake FTP server: FtpClient, listings, connection test

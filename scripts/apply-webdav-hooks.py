@@ -77,7 +77,7 @@ def main() -> int:
     repo = pathlib.Path(args.repo).resolve()
     ok = True
 
-    # 1. NetworkStorageService.hpp — add WEBDAV / WEBDAVS enum values
+    # 1. NetworkStorageService.hpp — WEBDAV/WEBDAVS enum + pinToHome field + share list accessor
     ok &= apply_ops(repo, "projects/evoplayer/core/include/evo/services/NetworkStorageService.hpp", [
         (
             "NetworkProtocol enum values",
@@ -86,9 +86,23 @@ def main() -> int:
             r"\g<ind>SMB = 1,\n\g<ind>WEBDAV = 2,   // [WEBDAV]\n\g<ind>WEBDAVS = 3   // [WEBDAV]\n};",
             "WEBDAV = 2",
         ),
+        (
+            "NetworkShare::pinToHome field",
+            "regex",
+            r"(?P<ind>[ \t]*)(bool\s+art(?:\s*=\s*(?:true|false))?\s*;)",
+            r"\g<ind>\g<2>\n\g<ind>bool pinToHome = false; // [WEBDAV:home-pin]",
+            "pinToHome",
+        ),
+        (
+            "NetworkStorageService::getWebDavAllShares accessor",
+            "regex",
+            r"(?P<ind>[ \t]*)(const\s+NetworkShare\*\s+getShare\s*\([^)]*\)\s*(?:const\s*)?;)",
+            r"\g<ind>\g<2>\n\g<ind>const std::vector<NetworkShare>& getWebDavAllShares() const { return m_shares; } // [WEBDAV:home-pin]",
+            "getWebDavAllShares",
+        ),
     ], args.check)
 
-    # 2. NetworkStorageService.cpp — thin delegation hooks (all anchors unique, 0 warnings)
+    # 2. NetworkStorageService.cpp — thin delegation hooks + pinToHome JSON persistence
     nss_cpp = "projects/evoplayer/core/src/services/NetworkStorageService.cpp"
     ok &= apply_ops(repo, nss_cpp, [
         (
@@ -115,11 +129,32 @@ def main() -> int:
             "webDavProtocolFromJson",
         ),
         (
+            "loadConfig pinToHome field",
+            "regex",
+            r'(?P<ind>[ \t]*)(if \(jArt && cJSON_IsBool\(jArt\)\) \{\n[ \t]*share\.art = cJSON_IsTrue\(jArt\);\n[ \t]*\})',
+            r'\g<ind>\g<2>\n'
+            r'\g<ind>cJSON* jPin = cJSON_GetObjectItem(item, "pinToHome"); // [WEBDAV:home-pin]\n'
+            r'\g<ind>if (jPin && cJSON_IsBool(jPin)) {\n'
+            r'\g<ind>    share.pinToHome = cJSON_IsTrue(jPin);\n'
+            r'\g<ind>}',
+            'cJSON_GetObjectItem(item, "pinToHome")',
+        ),
+        (
             "saveConfig protocol mapping",
             "literal",
             'cJSON_AddStringToObject(item, "protocol", (s.protocol == NetworkProtocol::SMB) ? "smb" : "ftp");',
             'cJSON_AddStringToObject(item, "protocol", webDavProtocolToJson(s.protocol)); // [WEBDAV]',
             "webDavProtocolToJson",
+        ),
+        (
+            "saveConfig pinToHome field",
+            "regex",
+            r'(?P<ind>[ \t]*)(if \(!s\.art\) \{\n[ \t]*cJSON_AddItemToObject\(item, "art", cJSON_CreateFalse\(\)\);\n[ \t]*\})',
+            r'\g<ind>\g<2>\n'
+            r'\g<ind>if (s.pinToHome) { // [WEBDAV:home-pin]\n'
+            r'\g<ind>    cJSON_AddItemToObject(item, "pinToHome", cJSON_CreateTrue());\n'
+            r'\g<ind>}',
+            '"pinToHome", cJSON_CreateTrue()',
         ),
         (
             "buildMediaUrl delegation",
@@ -284,9 +319,17 @@ def main() -> int:
             r'\g<ind>"${CORE}/src/services/NetworkStorageService.cpp"\n'
             r'\g<ind>"${CORE}/src/services/WebDavClient.cpp" # [WEBDAV]\n'
             r'\g<ind>"${CORE}/src/services/NetworkStorageWebDav.cpp" # [WEBDAV]\n'
+            r'\g<ind>"${CORE}/src/services/WebDavHomePins.cpp" # [WEBDAV:home-pin]\n'
             r'\g<ind>"${MEDIA}/src/evo_webdav_io.c" # [WEBDAV]\n'
             r'\g<ind>"${REPO_ROOT}/tests/test_webdav.cpp" # [WEBDAV]',
             "test_webdav.cpp",
+        ),
+        (
+            "upgrade existing run_tests.sh with WebDavHomePins.cpp",
+            "regex",
+            r'(?P<ind>[ \t]*)"\$\{CORE\}/src/services/NetworkStorageWebDav\.cpp"[^\n]*',
+            r'\g<0>\n\g<ind>"${CORE}/src/services/WebDavHomePins.cpp" # [WEBDAV:home-pin]',
+            "WebDavHomePins.cpp",
         ),
     ], args.check)
 
@@ -300,7 +343,20 @@ def main() -> int:
         ),
     ], args.check)
 
-    # 8. BrowserScreen.cpp — Add Server chooser (3rd item: WebDAV) + parse/draft/autoName hooks
+    # 8. BrowserScreen.hpp — expose openWebDavFolder & handleWebDavHomePinToggle
+    ok &= apply_ops(repo, "projects/evoplayer/core/include/evo/screens/BrowserScreen.hpp", [
+        (
+            "BrowserScreen::openWebDavFolder & handleWebDavHomePinToggle declarations",
+            "regex",
+            r"(?P<ind>[ \t]*)(void setSource\(int sourceIndex\);)",
+            r"\g<ind>\g<2>\n"
+            r"\g<ind>void openWebDavFolder(const std::string& shareId, const std::string& remotePath); // [WEBDAV:home-pin]\n"
+            r"\g<ind>bool handleWebDavHomePinToggle(); // [WEBDAV:home-pin]",
+            "openWebDavFolder",
+        ),
+    ], args.check)
+
+    # 9. BrowserScreen.cpp — Add Server chooser + Home Pin direct jump & UI toggle
     ok &= apply_ops(repo, "projects/evoplayer/core/src/screens/BrowserScreen.cpp", [
         (
             "include NetworkStorageWebDav.hpp",
@@ -308,6 +364,13 @@ def main() -> int:
             '#include "evo/services/NetworkStorageService.hpp"',
             '#include "evo/services/NetworkStorageService.hpp"\n#include "evo/services/NetworkStorageWebDav.hpp" // [WEBDAV]',
             "NetworkStorageWebDav.hpp",
+        ),
+        (
+            "include WebDavHomePins.hpp",
+            "regex",
+            r'#include "evo/services/NetworkStorageWebDav\.hpp"[^\n]*',
+            r'\g<0>\n#include "evo/services/WebDavHomePins.hpp" // [WEBDAV:home-pin]',
+            "WebDavHomePins.hpp",
         ),
         (
             "parseAddAddress webdav dispatch",
@@ -334,6 +397,101 @@ def main() -> int:
             "static std::string autoShareName(const NetworkShare& s) {",
             "static std::string autoShareName(const NetworkShare& s) {\n    if (isWebDavProtocol(s.protocol)) return autoWebDavShareName(s); // [WEBDAV]",
             "autoWebDavShareName",
+        ),
+        (
+            "keep Grid focus onEnter while loading direct WebDAV folder from Home",
+            "regex",
+            r"(?P<ind>[ \t]*)if \(m_items\.empty\(\)\) \{\n(?P<ind2>[ \t]*)m_focusPane = BrowserFocusPane::Sidebar;",
+            r"\g<ind>if (m_items.empty() && !(m_activeSource == 2 && !m_networkShareId.empty())) { // [WEBDAV:home-pin]\n"
+            r"\g<ind2>m_focusPane = BrowserFocusPane::Sidebar;",
+            "!(m_activeSource == 2 && !m_networkShareId.empty())",
+        ),
+        (
+            "define BrowserScreen::openWebDavFolder & handleWebDavHomePinToggle",
+            "literal",
+            "void BrowserScreen::openSearch() {",
+            "void BrowserScreen::openWebDavFolder(const std::string& shareId, const std::string& remotePath) { // [WEBDAV:home-pin]\n"
+            "    m_activeSource = 2;\n"
+            "    m_sidebarIndex = 2;\n"
+            "    m_focusPane = BrowserFocusPane::Grid;\n"
+            "    m_categoryFilter = -1;\n"
+            "    m_filterIndex = 0;\n"
+            "    m_isSearching = false;\n"
+            "    m_searchQuery.clear();\n"
+            "    m_returnFocusPath.clear();\n"
+            "    m_networkShareId = shareId;\n"
+            "    m_networkRemotePath = remotePath.empty() ? \"/\" : remotePath;\n"
+            "    if (const auto* share = NetworkStorageService::getInstance().getShare(shareId)) {\n"
+            "        if (isWebDavProtocol(share->protocol)) {\n"
+            "            m_networkRemotePath = WebDavHomePins::toBrowserRemotePath(*share, m_networkRemotePath);\n"
+            "        }\n"
+            "    }\n"
+            "    m_netKey.clear();\n"
+            "    m_netState = NetListState::Idle;\n"
+            "    m_netEntries.clear();\n"
+            "    m_netError.clear();\n"
+            "    resetSelection();\n"
+            "}\n\n"
+            "bool BrowserScreen::handleWebDavHomePinToggle() { // [WEBDAV:home-pin]\n"
+            "    if (m_activeSource != 2) return false;\n"
+            "    auto& ns = NetworkStorageService::getInstance();\n"
+            "    if (m_networkShareId.empty()) {\n"
+            "        if (m_selectedIndex < 0 || m_selectedIndex >= static_cast<int>(m_items.size())) return false;\n"
+            "        const auto& item = m_items[static_cast<size_t>(m_selectedIndex)];\n"
+            "        if (item.fullPath.rfind(\"netshare://\", 0) != 0) return false;\n"
+            "        const std::string sid = item.fullPath.substr(11);\n"
+            "        if (sid == \"add_server\" || sid == \"add\" || sid == \"add_smb\") return false;\n"
+            "        const auto* share = ns.getShare(sid);\n"
+            "        if (!share || !isWebDavProtocol(share->protocol)) return false;\n"
+            "        const bool pinned = WebDavHomePins::togglePin(*share, \"/\", share->name);\n"
+            "        toast(pinned ? \"PINNED TO HOME\" : \"UNPINNED FROM HOME\", share->name.c_str());\n"
+            "        evo_feedback(EVO_FB_CONFIRM);\n"
+            "        return true;\n"
+            "    }\n"
+            "    const auto* share = ns.getShare(m_networkShareId);\n"
+            "    if (!share || !isWebDavProtocol(share->protocol)) return false;\n"
+            "    std::string targetRel = m_networkRemotePath.empty() ? \"/\" : m_networkRemotePath;\n"
+            "    std::string label;\n"
+            "    if (m_selectedIndex >= 0 && m_selectedIndex < static_cast<int>(m_items.size())) {\n"
+            "        const auto& item = m_items[static_cast<size_t>(m_selectedIndex)];\n"
+            "        if (item.category == FileCategory::Folder && !item.name.empty() && item.name != \"..\") {\n"
+            "            if (targetRel == \"/\" || targetRel.empty()) targetRel = \"/\" + item.name;\n"
+            "            else targetRel = targetRel + \"/\" + item.name;\n"
+            "            label = item.name;\n"
+            "        }\n"
+            "    }\n"
+            "    const std::string fullPath = WebDavHomePins::resolveSharePath(*share, targetRel);\n"
+            "    if (label.empty()) label = WebDavHomePins::defaultPinLabel(share->name, fullPath);\n"
+            "    const bool pinned = WebDavHomePins::togglePin(*share, fullPath, label);\n"
+            "    toast(pinned ? \"PINNED TO HOME\" : \"UNPINNED FROM HOME\", label.c_str());\n"
+            "    evo_feedback(EVO_FB_CONFIRM);\n"
+            "    return true;\n"
+            "}\n\n"
+            "void BrowserScreen::openSearch() {",
+            "BrowserScreen::openWebDavFolder(",
+        ),
+        (
+            "UI pin/unpin shortcut in BrowserScreen::handleInput (Triangle in WebDAV folder, Square on WebDAV server)",
+            "regex",
+            r"(?P<ind>[ \t]*)(// 0a1\. Remove Server Confirmation Modal)",
+            r"\g<ind>// [WEBDAV:home-pin] Triangle inside a WebDAV folder or Square on a WebDAV server toggles Home pin\n"
+            r"\g<ind>if (!m_actionMenuOpen && !m_showDeleteConfirm && !m_serverMenuOpen &&\n"
+            r"\g<ind>    !s_addServerChooserOpen && !s_addSignInOpen && !s_pickOpen &&\n"
+            r"\g<ind>    !s_addTesting && !m_removeShareConfirmOpen && !m_recentMenuOpen &&\n"
+            r"\g<ind>    !m_showTransferDialog && m_focusPane == BrowserFocusPane::Grid && m_activeSource == 2) {\n"
+            r"\g<ind>    const bool wantPin = (!m_networkShareId.empty() && (pressed & PadButtons::Triangle)) ||\n"
+            r"\g<ind>                         (m_networkShareId.empty() && (pressed & PadButtons::Square));\n"
+            r"\g<ind>    if (wantPin && handleWebDavHomePinToggle()) return true;\n"
+            r"\g<ind>}\n\n"
+            r"\g<ind>\g<2>",
+            "handleWebDavHomePinToggle()",
+        ),
+        (
+            "cleanup Home pins when removing a WebDAV server",
+            "regex",
+            r"(?P<ind>[ \t]*)(NetworkStorageService::getInstance\(\)\.removeShare\(m_removeShareId\);)",
+            r"\g<ind>\g<2>\n\g<ind>WebDavHomePins::removePinsForShare(m_removeShareId); // [WEBDAV:home-pin]",
+            "WebDavHomePins::removePinsForShare",
         ),
         (
             "Add Server chooser Up wrap to 2",
@@ -382,6 +540,159 @@ def main() -> int:
             r'\g<ind>params.action_menu_items[2].icon_path = "../icons/icon_globe.png";\n'
             r'\g<ind>params.action_menu_items[2].danger = 0;',
             "WebDAV server",
+        ),
+        (
+            "Server Options menu label for WebDAV shares",
+            "regex",
+            r'(?P<ind>[ \t]*)params\.action_target_sub\s*=\s*isSmb\s*\?\s*"(?P<smb_sub>[^"]*)"\s*:\s*"(?P<ftp_sub>[^"]*)";[ \t]*\n'
+            r'(?P<ind2>[ \t]*)params\.action_menu_eyebrow\s*=\s*isSmb\s*\?\s*"(?P<smb_eye>[^"]*)"\s*:\s*"(?P<ftp_eye>[^"]*)";',
+            r'\g<ind>const bool isWebDav = (share && isWebDavProtocol(share->protocol)); // [WEBDAV:home-pin]\n'
+            r'\g<ind>params.action_target_sub = isWebDav ? "WebDAV Server" : (isSmb ? "\g<smb_sub>" : "\g<ftp_sub>");\n'
+            r'\g<ind2>params.action_menu_eyebrow = isWebDav ? "OPTIONS • WEBDAV" : (isSmb ? "\g<smb_eye>" : "\g<ftp_eye>");',
+            "isWebDavProtocol(share->protocol)); // [WEBDAV:home-pin]",
+        ),
+    ], args.check)
+
+    # 10. LaunchScreen.cpp — Home Library shelf dynamic WebDAV pinned folders (6-slot sliding window + Options unpin)
+    ok &= apply_ops(repo, "projects/evoplayer/core/src/screens/LaunchScreen.cpp", [
+        (
+            "include WebDavHomePins.hpp",
+            "literal",
+            '#include "evo/services/NetworkStorageService.hpp"',
+            '#include "evo/services/NetworkStorageService.hpp"\n#include "evo/services/WebDavHomePins.hpp" // [WEBDAV:home-pin]',
+            "WebDavHomePins.hpp",
+        ),
+        (
+            "add HomeLibrarySlot builder for Library shelf + WebDAV pins",
+            "regex",
+            r"(?P<ind>[ \t]*)(int libraryTileCount\(\)\s*\{\n[ \t]*return EVO_ENABLE_EMBY \? 6 : 5;\n[ \t]*\})",
+            r"\g<ind>\g<2>\n\n"
+            r"\g<ind>struct HomeLibrarySlot { // [WEBDAV:home-pin]\n"
+            r"\g<ind>    std::string title;\n"
+            r"\g<ind>    std::string detail;\n"
+            r"\g<ind>    std::string icon;\n"
+            r"\g<ind>    LibAction action = LIB_BROWSE;\n"
+            r"\g<ind>    bool isWebDavPin = false;\n"
+            r"\g<ind>    std::string shareId;\n"
+            r"\g<ind>    std::string fullPath;\n"
+            r"\g<ind>    std::string browserRemotePath;\n"
+            r"\g<ind>};\n\n"
+            r"\g<ind>std::vector<HomeLibrarySlot> buildHomeLibrarySlots() {\n"
+            r"\g<ind>    std::vector<HomeLibrarySlot> slots;\n"
+            r"\g<ind>    const LibTile* base = libraryTiles();\n"
+            r"\g<ind>    const int baseCount = libraryTileCount();\n"
+            r"\g<ind>    if (baseCount > 0) {\n"
+            r"\g<ind>        slots.push_back({ base[0].title, base[0].detail, base[0].icon, base[0].action, false, \"\", \"\", \"\" });\n"
+            r"\g<ind>    }\n"
+            r"\g<ind>    const auto pins = WebDavHomePins::collectActivePins();\n"
+            r"\g<ind>    for (const auto& pin : pins) {\n"
+            r"\g<ind>        slots.push_back({ pin.title, pin.detail, \"../icons/icon_folder.png\", LIB_BROWSE, true, pin.shareId, pin.fullPath, pin.browserRemotePath });\n"
+            r"\g<ind>    }\n"
+            r"\g<ind>    for (int i = 1; i < baseCount; ++i) {\n"
+            r"\g<ind>        slots.push_back({ base[i].title, base[i].detail, base[i].icon, base[i].action, false, \"\", \"\", \"\" });\n"
+            r"\g<ind>    }\n"
+            r"\g<ind>    return slots;\n"
+            r"\g<ind>}",
+            "buildHomeLibrarySlots",
+        ),
+        (
+            "LaunchScreen::navigate dynamic Library maxCol",
+            "regex",
+            r"(?P<ind>[ \t]*)maxCol\s*=\s*5;",
+            r"\g<ind>maxCol = std::max(0, static_cast<int>(buildHomeLibrarySlots().size()) - 1); // [WEBDAV:home-pin]",
+            "buildHomeLibrarySlots().size()",
+        ),
+        (
+            "LaunchScreen::activateSelection dispatch pinned WebDAV tiles",
+            "regex",
+            r"(?P<ind>[ \t]*)if \(m_selectedCol < 0 \|\| m_selectedCol >= libraryTileCount\(\)\)\n"
+            r"[ \t]*return;\n"
+            r"[ \t]*switch \(libraryTiles\(\)\[m_selectedCol\]\.action\) \{",
+            r"\g<ind>const auto slots = buildHomeLibrarySlots(); // [WEBDAV:home-pin]\n"
+            r"\g<ind>if (m_selectedCol < 0 || m_selectedCol >= static_cast<int>(slots.size()))\n"
+            r"\g<ind>    return;\n"
+            r"\g<ind>const auto& chosenSlot = slots[static_cast<size_t>(m_selectedCol)];\n"
+            r"\g<ind>if (chosenSlot.isWebDavPin) {\n"
+            r"\g<ind>    if (auto bs = dynamic_cast<BrowserScreen*>(screenMgr->getScreen(ScreenId::UsbBrowser))) {\n"
+            r"\g<ind>        bs->openWebDavFolder(chosenSlot.shareId, chosenSlot.browserRemotePath);\n"
+            r"\g<ind>    }\n"
+            r"\g<ind>    screenMgr->navigateTo(ScreenId::UsbBrowser);\n"
+            r"\g<ind>    return;\n"
+            r"\g<ind>}\n"
+            r"\g<ind>switch (chosenSlot.action) {",
+            "chosenSlot.isWebDavPin",
+        ),
+        (
+            "LaunchScreen::activateSelection use chosenSlot.action inside LIB_BROWSE/RECENT/FAVORITES",
+            "regex",
+            r"libraryTiles\(\)\[m_selectedCol\]\.action == LIB_BROWSE[\s\S]{0,90}?libraryTiles\(\)\[m_selectedCol\]\.action == LIB_RECENT",
+            r"chosenSlot.action == LIB_BROWSE) ? 0\n"
+            r"                                  : (chosenSlot.action == LIB_RECENT",
+            "chosenSlot.action == LIB_BROWSE",
+        ),
+        (
+            "LaunchScreen::handleInput Options unpins focused WebDAV tile on Home",
+            "regex",
+            r"(?P<ind>[ \t]*)\} else if \(m_selectedRow == 1\) \{\n"
+            r"(?P<ind2>[ \t]*)openRemoveConfirm\(m_selectedCol\);\n"
+            r"[ \t]*\} else \{\n"
+            r"[ \t]*evo_feedback\(EVO_FB_BOUNDARY\);\n"
+            r"[ \t]*\}",
+            r"\g<ind>} else if (m_selectedRow == 1) {\n"
+            r"\g<ind2>openRemoveConfirm(m_selectedCol);\n"
+            r"\g<ind>} else if (m_selectedRow == 2) { // [WEBDAV:home-pin]\n"
+            r"\g<ind2>const auto slots = buildHomeLibrarySlots();\n"
+            r"\g<ind2>if (m_selectedCol >= 0 && m_selectedCol < static_cast<int>(slots.size()) &&\n"
+            r"\g<ind2>    slots[static_cast<size_t>(m_selectedCol)].isWebDavPin) {\n"
+            r"\g<ind2>    const auto& s = slots[static_cast<size_t>(m_selectedCol)];\n"
+            r"\g<ind2>    WebDavHomePins::unpin(s.shareId, s.fullPath);\n"
+            r"\g<ind2>    toast(\"UNPINNED FROM HOME\", s.title.c_str());\n"
+            r"\g<ind2>    evo_feedback(EVO_FB_CONFIRM);\n"
+            r"\g<ind2>    const int nextTotal = static_cast<int>(buildHomeLibrarySlots().size());\n"
+            r"\g<ind2>    if (m_selectedCol >= nextTotal && nextTotal > 0) m_selectedCol = nextTotal - 1;\n"
+            r"\g<ind2>} else {\n"
+            r"\g<ind2>    evo_feedback(EVO_FB_BOUNDARY);\n"
+            r"\g<ind2>}\n"
+            r"\g<ind>} else {\n"
+            r"\g<ind2>evo_feedback(EVO_FB_BOUNDARY);\n"
+            r"\g<ind>}",
+            "WebDavHomePins::unpin(s.shareId",
+        ),
+        (
+            "LaunchScreen::render sliding 6-tile Library shelf with WebDAV pins",
+            "regex",
+            r"(?P<ind>[ \t]*)const LibTile\* lib = libraryTiles\(\);\n"
+            r"[ \t]*params\.library_visible = libraryTileCount\(\);\n\n?"
+            r"[ \t]*for \(int i = 0; i < params\.library_visible; \+\+i\) \{\n"
+            r"[ \t]*params\.library\[i\]\.title = lib\[i\]\.title;\n"
+            r"[ \t]*params\.library\[i\]\.detail = lib\[i\]\.detail;\n"
+            r"[ \t]*params\.library\[i\]\.icon_path = lib\[i\]\.icon;\n"
+            r"[ \t]*params\.library\[i\]\.progress = -1;\n"
+            r"[ \t]*params\.library\[i\]\.art = nullptr;\n"
+            r"[ \t]*params\.library\[i\]\.is_focused = \(!railFocused && m_selectedRow == 2 && m_selectedCol == i\);\n"
+            r"[ \t]*\}",
+            r"\g<ind>static std::vector<HomeLibrarySlot> s_homeSlots; // [WEBDAV:home-pin]\n"
+            r"\g<ind>s_homeSlots = buildHomeLibrarySlots();\n"
+            r"\g<ind>const int totalSlots = static_cast<int>(s_homeSlots.size());\n"
+            r"\g<ind>if (m_selectedRow == 2 && m_selectedCol >= totalSlots && totalSlots > 0) {\n"
+            r"\g<ind>    m_selectedCol = totalSlots - 1;\n"
+            r"\g<ind>}\n"
+            r"\g<ind>int winStart = 0;\n"
+            r"\g<ind>if (totalSlots > EVO_RMLUI_TILES && m_selectedRow == 2 && m_selectedCol >= EVO_RMLUI_TILES) {\n"
+            r"\g<ind>    winStart = m_selectedCol - EVO_RMLUI_TILES + 1;\n"
+            r"\g<ind>    if (winStart + EVO_RMLUI_TILES > totalSlots) winStart = totalSlots - EVO_RMLUI_TILES;\n"
+            r"\g<ind>}\n"
+            r"\g<ind>params.library_visible = std::min(totalSlots - winStart, EVO_RMLUI_TILES);\n"
+            r"\g<ind>for (int i = 0; i < params.library_visible; ++i) {\n"
+            r"\g<ind>    const int idx = winStart + i;\n"
+            r"\g<ind>    params.library[i].title = s_homeSlots[static_cast<size_t>(idx)].title.c_str();\n"
+            r"\g<ind>    params.library[i].detail = s_homeSlots[static_cast<size_t>(idx)].detail.c_str();\n"
+            r"\g<ind>    params.library[i].icon_path = s_homeSlots[static_cast<size_t>(idx)].icon.c_str();\n"
+            r"\g<ind>    params.library[i].progress = -1;\n"
+            r"\g<ind>    params.library[i].art = nullptr;\n"
+            r"\g<ind>    params.library[i].is_focused = (!railFocused && m_selectedRow == 2 && m_selectedCol == idx);\n"
+            r"\g<ind>}",
+            "s_homeSlots = buildHomeLibrarySlots()",
         ),
     ], args.check)
 
