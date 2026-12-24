@@ -80,14 +80,14 @@ std::vector<HomeLibrarySlot> buildHomeLibrarySlots() {
     const LibTile* base = libraryTiles();
     const int baseCount = libraryTileCount();
     if (baseCount > 0) {
-        slots.push_back({ base[0].title, base[0].detail, base[0].icon, base[0].action, false, \"\", \"\", \"\" });
+        slots.push_back({ base[0].title, base[0].detail, base[0].icon, base[0].action, false, "", "", "" });
     }
     const auto pins = WebDavHomePins::collectActivePins();
     for (const auto& pin : pins) {
-        slots.push_back({ pin.title, pin.detail, \"../icons/icon_folder.png\", LIB_BROWSE, true, pin.shareId, pin.fullPath, pin.browserRemotePath });
+        slots.push_back({ pin.title, pin.detail, "../icons/icon_folder.png", LIB_BROWSE, true, pin.shareId, pin.fullPath, pin.browserRemotePath });
     }
     for (int i = 1; i < baseCount; ++i) {
-        slots.push_back({ base[i].title, base[i].detail, base[i].icon, base[i].action, false, \"\", \"\", \"\" });
+        slots.push_back({ base[i].title, base[i].detail, base[i].icon, base[i].action, false, "", "", "" });
     }
     return slots;
 }
@@ -356,7 +356,7 @@ bool LaunchScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t release
                 slots[static_cast<size_t>(m_selectedCol)].isWebDavPin) {
                 const auto& s = slots[static_cast<size_t>(m_selectedCol)];
                 WebDavHomePins::unpin(s.shareId, s.fullPath);
-                toast(\"UNPINNED FROM HOME\", s.title.c_str());
+                toast("UNPINNED FROM HOME", s.title.c_str());
                 evo_feedback(EVO_FB_CONFIRM);
                 const int nextTotal = static_cast<int>(buildHomeLibrarySlots().size());
                 if (m_selectedCol >= nextTotal && nextTotal > 0) m_selectedCol = nextTotal - 1;

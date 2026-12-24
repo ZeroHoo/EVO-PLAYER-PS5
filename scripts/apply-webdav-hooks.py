@@ -582,14 +582,14 @@ def main() -> int:
             r"\g<ind>    const LibTile* base = libraryTiles();\n"
             r"\g<ind>    const int baseCount = libraryTileCount();\n"
             r"\g<ind>    if (baseCount > 0) {\n"
-            r"\g<ind>        slots.push_back({ base[0].title, base[0].detail, base[0].icon, base[0].action, false, \"\", \"\", \"\" });\n"
+            r'\g<ind>        slots.push_back({ base[0].title, base[0].detail, base[0].icon, base[0].action, false, "", "", "" });\n'
             r"\g<ind>    }\n"
             r"\g<ind>    const auto pins = WebDavHomePins::collectActivePins();\n"
             r"\g<ind>    for (const auto& pin : pins) {\n"
-            r"\g<ind>        slots.push_back({ pin.title, pin.detail, \"../icons/icon_folder.png\", LIB_BROWSE, true, pin.shareId, pin.fullPath, pin.browserRemotePath });\n"
+            r'\g<ind>        slots.push_back({ pin.title, pin.detail, "../icons/icon_folder.png", LIB_BROWSE, true, pin.shareId, pin.fullPath, pin.browserRemotePath });\n'
             r"\g<ind>    }\n"
             r"\g<ind>    for (int i = 1; i < baseCount; ++i) {\n"
-            r"\g<ind>        slots.push_back({ base[i].title, base[i].detail, base[i].icon, base[i].action, false, \"\", \"\", \"\" });\n"
+            r'\g<ind>        slots.push_back({ base[i].title, base[i].detail, base[i].icon, base[i].action, false, "", "", "" });\n'
             r"\g<ind>    }\n"
             r"\g<ind>    return slots;\n"
             r"\g<ind>}",
@@ -646,7 +646,7 @@ def main() -> int:
             r"\g<ind2>    slots[static_cast<size_t>(m_selectedCol)].isWebDavPin) {\n"
             r"\g<ind2>    const auto& s = slots[static_cast<size_t>(m_selectedCol)];\n"
             r"\g<ind2>    WebDavHomePins::unpin(s.shareId, s.fullPath);\n"
-            r"\g<ind2>    toast(\"UNPINNED FROM HOME\", s.title.c_str());\n"
+            r'\g<ind2>    toast("UNPINNED FROM HOME", s.title.c_str());\n'
             r"\g<ind2>    evo_feedback(EVO_FB_CONFIRM);\n"
             r"\g<ind2>    const int nextTotal = static_cast<int>(buildHomeLibrarySlots().size());\n"
             r"\g<ind2>    if (m_selectedCol >= nextTotal && nextTotal > 0) m_selectedCol = nextTotal - 1;\n"
