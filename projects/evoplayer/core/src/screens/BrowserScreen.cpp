@@ -1099,7 +1099,7 @@ void BrowserScreen::rebuildItems() {
                 item.name = share.name;
                 item.fullPath = "netshare://" + share.id;
                 item.category = FileCategory::Folder;
-                item.badge = (share.protocol == NetworkProtocol::SMB) ? "SMB" : "FTP";
+                item.badge = isWebDavProtocol(share.protocol) ? "WEBDAV" : ((share.protocol == NetworkProtocol::SMB) ? "SMB" : "FTP"); // [WEBDAV:home-pin]
                 item.iconPath = "../icons/icon_folder.png";
                 item.detail = share.host + ":" + std::to_string(share.port);
                 auto st = s_serverStatus.find(serverStatusKey(share));
@@ -1740,7 +1740,9 @@ void BrowserScreen::openWebDavFolder(const std::string& shareId, const std::stri
     m_netState = NetListState::Idle;
     m_netEntries.clear();
     m_netError.clear();
-    resetSelection();
+    m_selectedIndex = 0;
+    m_scrollOffset = 0;
+    m_items.clear();
 }
 
 bool BrowserScreen::handleWebDavHomePinToggle() { // [WEBDAV:home-pin]
@@ -2192,6 +2194,16 @@ bool BrowserScreen::handleInput(uint32_t pressed, uint32_t held, uint32_t releas
             return true;
         }
         return true;
+    }
+
+    // [WEBDAV:home-pin] Triangle inside a WebDAV folder or Square on a WebDAV server toggles Home pin
+    if (!m_actionMenuOpen && !m_showDeleteConfirm && !m_serverMenuOpen &&
+        !s_addServerChooserOpen && !s_addSignInOpen && !s_pickOpen &&
+        !s_addTesting && !m_removeShareConfirmOpen && !m_recentMenuOpen &&
+        !m_showTransferDialog && m_focusPane == BrowserFocusPane::Grid && m_activeSource == 2) {
+        const bool wantPin = (!m_networkShareId.empty() && (pressed & PadButtons::Triangle)) ||
+                             (m_networkShareId.empty() && (pressed & PadButtons::Square));
+        if (wantPin && handleWebDavHomePinToggle()) return true;
     }
 
     // 0a1. Remove Server Confirmation Modal
@@ -3153,7 +3165,10 @@ void BrowserScreen::render(uint32_t* framebuffer, int width, int height) {
         /* Triangle's legend follows the focused item: it says which way the
          * toggle will go. Share rows are handled above and cannot be saved. */
         const auto& curItem = m_items[m_selectedIndex];
-        if (curItem.fullPath.rfind("netshare://", 0) != 0) {
+        const auto* wdShare = (m_activeSource == 2 && !m_networkShareId.empty()) ? NetworkStorageService::getInstance().getShare(m_networkShareId) : nullptr; // [WEBDAV:home-pin]
+        if (wdShare && isWebDavProtocol(wdShare->protocol)) {
+            params.footer_triangle_label = "PIN TO HOME";
+        } else if (curItem.fullPath.rfind("netshare://", 0) != 0) {
             const bool toggleable = curItem.category != FileCategory::Folder ||
                 canFavoriteFolder(browser, m_activeSource, curItem.fullPath);
             if (toggleable) {

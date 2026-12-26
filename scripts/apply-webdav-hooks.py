@@ -430,7 +430,9 @@ def main() -> int:
             "    m_netState = NetListState::Idle;\n"
             "    m_netEntries.clear();\n"
             "    m_netError.clear();\n"
-            "    resetSelection();\n"
+            "    m_selectedIndex = 0;\n"
+            "    m_scrollOffset = 0;\n"
+            "    m_items.clear();\n"
             "}\n\n"
             "bool BrowserScreen::handleWebDavHomePinToggle() { // [WEBDAV:home-pin]\n"
             "    if (m_activeSource != 2) return false;\n"
@@ -484,7 +486,7 @@ def main() -> int:
             r"\g<ind>    if (wantPin && handleWebDavHomePinToggle()) return true;\n"
             r"\g<ind>}\n\n"
             r"\g<ind>\g<2>",
-            "handleWebDavHomePinToggle()",
+            "if (wantPin && handleWebDavHomePinToggle()) return true;",
         ),
         (
             "cleanup Home pins when removing a WebDAV server",
@@ -540,6 +542,23 @@ def main() -> int:
             r'\g<ind>params.action_menu_items[2].icon_path = "../icons/icon_globe.png";\n'
             r'\g<ind>params.action_menu_items[2].danger = 0;',
             "WebDAV server",
+        ),
+        (
+            "WebDAV badge on Network Storage server card",
+            "regex",
+            r'(?P<ind>[ \t]*)item\.badge\s*=\s*\(share\.protocol == NetworkProtocol::SMB\)\s*\?\s*"SMB"\s*:\s*"FTP";',
+            r'\g<ind>item.badge = isWebDavProtocol(share.protocol) ? "WEBDAV" : ((share.protocol == NetworkProtocol::SMB) ? "SMB" : "FTP"); // [WEBDAV:home-pin]',
+            'isWebDavProtocol(share.protocol) ? "WEBDAV"',
+        ),
+        (
+            "Footer Triangle hint PIN TO HOME inside WebDAV folders",
+            "regex",
+            r'(?P<ind>[ \t]*)(if \(curItem\.fullPath\.rfind\("netshare://", 0\) != 0\) \{)',
+            r'\g<ind>const auto* wdShare = (m_activeSource == 2 && !m_networkShareId.empty()) ? NetworkStorageService::getInstance().getShare(m_networkShareId) : nullptr; // [WEBDAV:home-pin]\n'
+            r'\g<ind>if (wdShare && isWebDavProtocol(wdShare->protocol)) {\n'
+            r'\g<ind>    params.footer_triangle_label = "PIN TO HOME";\n'
+            r'\g<ind>} else \g<2>',
+            'footer_triangle_label = "PIN TO HOME"',
         ),
         (
             "Server Options menu label for WebDAV shares",
