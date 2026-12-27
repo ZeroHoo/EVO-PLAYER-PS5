@@ -123,6 +123,12 @@ void pp_playback_on_file_open(pp_playback *pb)
     pb->display_pts_us = 0;
     pb->next_pts_us = -1;
     pb->prev_pts_us = -1;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    pb->interp_active = 0;
+    pb->interp_lead_us = 0;
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
     /* Don't show the previous file's last frame, or hold it through its seek. */
     pb->gl_ready = 0;
     pb->hold_valid = 0;
@@ -149,6 +155,8 @@ void pp_playback_on_file_close(pp_playback *pb)
         pthread_mutex_lock(mtx(pb));
     pb->gl_ready = 0;
     pb->hold_valid = 0;
+    pb->interp_active = 0;
+    pb->interp_lead_us = 0;
     pb->gl_src_y = pb->gl_src_uv = pb->gl_src_u = pb->gl_src_v = NULL;
     pb->gl_dovi = NULL;          /* points into the decoder being closed */
     if (pb->lock)
@@ -325,6 +333,11 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
         pb->stats.clock_resets++;
         pp_clock_start(&pb->clock, src->pts_us);
         pb->seek_discarding = 0;
+        if (pb->lock)
+            pthread_mutex_lock(mtx(pb));
+        pb->interp_lead_us = 0;
+        if (pb->lock)
+            pthread_mutex_unlock(mtx(pb));
         if (pb->seek_begin_ms) {
             pb->stats.seek_to_first_frame_ms = now_ms() - pb->seek_begin_ms;
             pb->seek_begin_ms = 0;
@@ -335,42 +348,81 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
         return 1;
 
     /* #105: expose incoming frame PTS for presentation clock interpolation */
+    int64_t next_lead = 0;
     if (pb->lock)
         pthread_mutex_lock(mtx(pb));
     pb->next_pts_us = src->pts_us;
+    {
+        int64_t frame_dur = 0;
+        if (pb->gl_ready && src->pts_us > pb->display_pts_us)
+            frame_dur = src->pts_us - pb->display_pts_us;
+        else if (pb->gl_ready && pb->display_pts_us > pb->prev_pts_us && pb->prev_pts_us >= 0)
+            frame_dur = pb->display_pts_us - pb->prev_pts_us;
+
+        /* 25000..60000 us = 16.7..40.0 fps. Compensate 1-frame hold + 8333 us (half 60Hz vsync).
+         * Ramp at <= 12 ms/frame so consecutive frames always stay published >= 13..30 ms
+         * and borrowed decoder planes are never overwritten before the render thread uploads them. */
+        next_lead = pb->interp_lead_us;
+        int64_t target_lead = 0;
+        if (pb->interp_active) {
+            if (frame_dur >= 25000 && frame_dur <= 60000)
+                target_lead = frame_dur + 8333;
+            else
+                target_lead = next_lead; /* hold across single timestamp jitter */
+        }
+        if (next_lead < target_lead) {
+            next_lead += 12000;
+            if (next_lead > target_lead) next_lead = target_lead;
+        } else if (next_lead > target_lead) {
+            next_lead -= 12000;
+            if (next_lead < target_lead) next_lead = target_lead;
+        }
+    }
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));
 
     if (!pb->clock.started) {
         pp_clock_start(&pb->clock, src->pts_us);
-    } else if (pp_clock_wait_or_drop(&pb->clock, src->pts_us) == PP_CLOCK_DROP) {
-        pb->stats.frames_late_dropped++;
-        /*
-         * Dropping late frames is how the clock catches up, and normally it
-         * does so within a handful of frames. A long unbroken run means the
-         * clock is not behind the video - it is wrong: its wall-time base
-         * advanced during a period when nothing was being pushed, so every
-         * frame now looks late and the picture freezes for good while audio
-         * carries on. Re-base on the frame in hand and let it through.
-         *
-         * When an audio clock source is active (pb->clock.clock_source != NULL),
-         * dropping frames IS the legitimate catch-up after pause/resume. The
-         * audio clock will naturally stop reading as "late" once video catches up,
-         * so never resync the clock in that case — doing so would reset the audio
-         * anchor and stall the catch-up.
-         */
-        if (pb->clock.clock_source != NULL) {
-            /* Audio-master: keep dropping until PTS >= audio clock. */
-            return 1;
-        }
-        if (++pb->late_drop_streak < PP_LATE_DROP_RESYNC)
-            return 1;
-        pp_clock_reset(&pb->clock);
-        pp_clock_start(&pb->clock, src->pts_us);
-        pb->stats.clock_resets++;
-        pb->late_drop_streak = 0;
     } else {
-        pb->late_drop_streak = 0;
+        int64_t pace_pts = src->pts_us;
+        if (next_lead > 0) {
+            int64_t cur_media = pp_clock_media_us(&pb->clock);
+            int64_t shifted_pts = src->pts_us - next_lead;
+            /* Wake early by next_lead, without shrinking the 120 ms late-drop window. */
+            pace_pts = (cur_media < shifted_pts) ? shifted_pts
+                     : (cur_media < src->pts_us)  ? cur_media
+                                                  : src->pts_us;
+        }
+        if (pp_clock_wait_or_drop(&pb->clock, pace_pts) == PP_CLOCK_DROP) {
+            pb->stats.frames_late_dropped++;
+            /*
+             * Dropping late frames is how the clock catches up, and normally it
+             * does so within a handful of frames. A long unbroken run means the
+             * clock is not behind the video - it is wrong: its wall-time base
+             * advanced during a period when nothing was being pushed, so every
+             * frame now looks late and the picture freezes for good while audio
+             * carries on. Re-base on the frame in hand and let it through.
+             *
+             * When an audio clock source is active (pb->clock.clock_source != NULL),
+             * dropping frames IS the legitimate catch-up after pause/resume. The
+             * audio clock will naturally stop reading as "late" once video catches up,
+             * so never resync the clock in that case — doing so would reset the audio
+             * anchor and stall the catch-up.
+             */
+            if (pb->clock.clock_source != NULL) {
+                /* Audio-master: keep dropping until PTS >= audio clock. */
+                return 1;
+            }
+            if (++pb->late_drop_streak < PP_LATE_DROP_RESYNC)
+                return 1;
+            pp_clock_reset(&pb->clock);
+            pp_clock_start(&pb->clock, src->pts_us);
+            pb->stats.clock_resets++;
+            pb->late_drop_streak = 0;
+            next_lead = 0;
+        } else {
+            pb->late_drop_streak = 0;
+        }
     }
 
     if (!src->planes[0])
@@ -428,6 +480,7 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
     pb->hold_valid = 0;          /* live frames again */
     pb->prev_pts_us = pb->display_pts_us;
     pb->display_pts_us = src->pts_us;
+    pb->interp_lead_us = next_lead;
     pb->stats.frames_converted++;
     pb->stats.frames_published++;
     if (pb->stats.sample_luma == 0)
@@ -507,14 +560,16 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
     if (!pb || !phase || !pb->active || !pb->clock.started || pp_clock_is_paused(&pb->clock) || pb->seek_discarding)
         return 0;
 
-    int64_t pts_a, pts_b, prev_pts;
-    int ready;
+    int64_t pts_a, pts_b, prev_pts, lead_us;
+    int ready, interp_on;
     if (pb->lock)
         pthread_mutex_lock(mtx(pb));
     pts_a = pb->display_pts_us;
     pts_b = pb->next_pts_us;
     prev_pts = pb->prev_pts_us;
     ready = pb->gl_ready && !pb->hold_valid;
+    lead_us = pb->interp_lead_us;
+    interp_on = pb->interp_active;
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));
 
@@ -531,7 +586,10 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
     if (dur_us < 8000 || dur_us > 120000)
         return 0;
 
-    int64_t now_media = pp_clock_media_us(&pb->clock);
+    /* Compensate sampling-to-scanout offset (8.33 ms half-vsync at 60Hz) immediately,
+     * and the full ramped 1-frame + half-vsync lead once push_frame advances it. */
+    int64_t sample_offset_us = (lead_us > 0) ? lead_us : (interp_on ? 8333 : 0);
+    int64_t now_media = pp_clock_media_us(&pb->clock) + sample_offset_us;
     int64_t elapsed = now_media - pts_a;
     if (elapsed < 0)
         elapsed = 0;
@@ -542,6 +600,31 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
 
     *phase = t;
     return 1;
+}
+
+void pp_playback_set_interp_active(pp_playback *pb, int active)
+{
+    if (!pb)
+        return;
+    active = active ? 1 : 0;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    pb->interp_active = active;
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
+}
+
+int64_t pp_playback_get_interp_lead_us(pp_playback *pb)
+{
+    if (!pb)
+        return 0;
+    int64_t lead = 0;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    lead = pb->interp_lead_us;
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
+    return lead;
 }
 
 void pp_playback_set_clock_source(pp_playback *pb, pp_clock_source_fn fn, void *user)
@@ -572,6 +655,7 @@ void pp_playback_notify_seek_begin(pp_playback *pb, int64_t target_pts_us)
     pp_clock_pause(&pb->clock);
     if (pb->lock)
         pthread_mutex_lock(mtx(pb));
+    pb->interp_lead_us = 0;
     pb->hold_valid = hold_snapshot(pb);
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));

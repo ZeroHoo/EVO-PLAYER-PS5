@@ -320,6 +320,46 @@ static void pp_stats_tests(void)
     TEST_PASS();
 }
 
+static void pp_interp_lead_tests(void)
+{
+    pp_playback pb;
+    pp_frame f;
+    TEST_START("pp playback: #105 interp clock-lead ramp and reset");
+    pp_playback_set_interp_active(NULL, 1);
+    TEST_ASSERT(pp_playback_get_interp_lead_us(NULL) == 0, "null lead");
+
+    pp_playback_init(&pb);
+    pp_playback_on_file_open(&pb);
+    pp_playback_set_clock_source(&pb, src_now, NULL);
+    pp_playback_set_interp_active(&pb, 1);
+
+    g_now = 0;
+    f = nv12(0);
+    TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pp_playback_get_interp_lead_us(&pb) == 0, "first frame lead 0");
+
+    /* 25 fps (40000 us) -> target lead 48333 us, ramping at <= 12000 us per frame */
+    const int64_t expected_up[5] = { 12000, 24000, 36000, 48000, 48333 };
+    for (int i = 1; i <= 5; ++i) {
+        g_now = (int64_t)i * 40000;
+        f = nv12(g_now);
+        TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0, "ramp-up frame");
+        TEST_ASSERT(pp_playback_get_interp_lead_us(&pb) == expected_up[i - 1], "ramp-up lead");
+    }
+
+    /* Turning off ramps down at <= 12000 us per frame */
+    pp_playback_set_interp_active(&pb, 0);
+    g_now = 6 * 40000;
+    f = nv12(g_now);
+    TEST_ASSERT(pp_playback_push_frame(&pb, &f) == 0 && pp_playback_get_interp_lead_us(&pb) == 36333, "ramp-down step");
+
+    /* Seek resets accumulated lead immediately */
+    pp_playback_notify_seek_begin(&pb, 5000000);
+    TEST_ASSERT(pp_playback_get_interp_lead_us(&pb) == 0, "seek resets lead");
+
+    pp_playback_shutdown(&pb);
+    TEST_PASS();
+}
+
 void test_cov_pp(void)
 {
     pp_clock_tests();
@@ -327,4 +367,5 @@ void test_cov_pp(void)
     pp_publish_tests();
     pp_hold_tests();
     pp_stats_tests();
+    pp_interp_lead_tests();
 }

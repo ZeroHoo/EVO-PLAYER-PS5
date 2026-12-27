@@ -52,6 +52,8 @@ typedef struct pp_playback {
     int64_t display_pts_us;
     int64_t next_pts_us;        /* #105 incoming frame PTS for interpolation */
     int64_t prev_pts_us;        /* #105 previous frame PTS for interpolation */
+    int     interp_active;      /* #105: 1 while GPU frame interpolation is active */
+    int64_t interp_lead_us;     /* #105: ramped clock lead (1-frame hold + vsync midpoint) */
 
     int active;
     int seek_discarding;
@@ -167,6 +169,9 @@ int pp_playback_get_video_frame(pp_playback *pb, pp_video_frame *f);
  * Returns 1 if valid phase was computed (phase in [0.0, 1.0]), 0 otherwise (*phase = 0.0f).
  */
 int pp_playback_get_interp_phase(pp_playback *pb, float *phase);
+
+void    pp_playback_set_interp_active(pp_playback *pb, int active);
+int64_t pp_playback_get_interp_lead_us(pp_playback *pb);
 
 void pp_playback_set_clock_source(pp_playback *pb, pp_clock_source_fn fn, void *user);
 

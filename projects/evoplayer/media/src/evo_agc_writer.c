@@ -9,6 +9,7 @@ enum {
     GFX10_FORMAT_16_UNORM = 7,
     GFX10_FORMAT_8_8_UNORM = 14,
     GFX10_FORMAT_16_16_UNORM = 23,
+    GFX10_FORMAT_2_10_10_10_UNORM = 50,
     GFX10_FORMAT_8_8_8_8_UNORM = 56,
     GFX10_FORMAT_16_16_16_16_FLOAT = 71,
 
@@ -194,14 +195,17 @@ int evo_agc_build_tsharp_rg16(uint32_t out[EVO_AGC_TSHARP_DWORDS], uint64_t gpu_
 int evo_agc_build_tsharp_render_target(uint32_t out[EVO_AGC_TSHARP_DWORDS], uint64_t gpu_address,
                                        uint32_t width, uint32_t height, int fp16)
 {
-    /* Row pitch is implied by the tiling, so pass the unpadded row size and
-     * leave the linear pitch field empty. */
-    const uint32_t bpp = fp16 ? 8u : 4u;
-    if ((gpu_address & 0xffffu) != 0u)
+    if (fp16 < 0 || fp16 > 2 || (gpu_address & 0xffffu) != 0u)
         return -1;
+    /* Row pitch is implied by the tiling, so pass the unpadded row size and
+     * leave the linear pitch field empty. fp16 selects the render-target
+     * format: 0 = RGBA8, 1 = RGBA16F, 2 = R10G10B10A2_UNORM. */
+    const uint32_t bpp = (fp16 == 1) ? 8u : 4u;
+    const uint32_t fmt = (fp16 == 1) ? GFX10_FORMAT_16_16_16_16_FLOAT
+                       : (fp16 == 2) ? GFX10_FORMAT_2_10_10_10_UNORM
+                                     : GFX10_FORMAT_8_8_8_8_UNORM;
     int rc = build_tsharp_2d_internal(out, gpu_address, width, height, width * bpp,
-                                      fp16 ? GFX10_FORMAT_16_16_16_16_FLOAT
-                                           : GFX10_FORMAT_8_8_8_8_UNORM, bpp,
+                                      fmt, bpp,
                                       SQ_SEL_X, SQ_SEL_Y, SQ_SEL_Z, SQ_SEL_W);
     if (rc == 0)
         out[3] |= (uint32_t)SQ_SW_64KB_R_X << 20;   /* SQ_IMG_RSRC_WORD3.SW_MODE */

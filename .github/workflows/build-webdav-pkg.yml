@@ -4,12 +4,14 @@ on:
   push:
     branches:
       - feature/webdav
+      - feature/frame-gen
     tags:
       - "webdav-*"
+      - "frame-gen-*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "可选：自定义发布的 Tag 名（留空默认 webdav-<VERSION>，切勿以 v 开头）"
+        description: "可选：自定义发布的 Tag 名（留空按分支默认 webdav-<VERSION> 或 frame-gen-<VERSION>，切勿以 v 开头）"
         required: false
         default: ""
 
@@ -54,21 +56,30 @@ jobs:
         run: |
           VER="$(tr -d '[:space:]' < projects/evoplayer/VERSION)"
           SHA="$(git rev-parse --short=7 HEAD)"
+          if [ "${GITHUB_REF_NAME}" = "feature/frame-gen" ] || [[ "${GITHUB_REF_NAME}" == frame-gen-* ]]; then
+            VARIANT="frame-gen"
+            TITLE_SUFFIX="FrameGen"
+          else
+            VARIANT="webdav"
+            TITLE_SUFFIX="WebDAV"
+          fi
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
           elif [ -n "${{ inputs.tag }}" ]; then
             TAG="${{ inputs.tag }}"
           else
-            TAG="webdav-${VER}"
+            TAG="${VARIANT}-${VER}"
           fi
           echo "ver=${VER}" >> "$GITHUB_OUTPUT"
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "variant=${VARIANT}" >> "$GITHUB_OUTPUT"
+          echo "title_suffix=${TITLE_SUFFIX}" >> "$GITHUB_OUTPUT"
 
           mkdir -p dist
-          cp -f output/app/PPSA99039.pkg "dist/EVOPlayer-${VER}-webdav-${SHA}.pkg"
+          cp -f output/app/PPSA99039.pkg "dist/EVOPlayer-${VER}-${VARIANT}-${SHA}.pkg"
           if [ -f output/app/PPSA99039.ffpfsc ]; then
-            cp -f output/app/PPSA99039.ffpfsc "dist/EVOPlayer-${VER}-webdav-${SHA}.ffpfsc"
+            cp -f output/app/PPSA99039.ffpfsc "dist/EVOPlayer-${VER}-${VARIANT}-${SHA}.ffpfsc"
           fi
           (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -lh dist/
@@ -76,7 +87,7 @@ jobs:
       - name: Upload Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: EVOPlayer-webdav-pkg
+          name: EVOPlayer-${{ steps.meta.outputs.variant }}-pkg
           path: dist/
           retention-days: 30
 
@@ -86,12 +97,14 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           VER: ${{ steps.meta.outputs.ver }}
           SHA: ${{ steps.meta.outputs.sha }}
+          TITLE_SUFFIX: ${{ steps.meta.outputs.title_suffix }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/* --clobber
           else
             gh release create "${TAG}" dist/* \
               --target "${GITHUB_SHA}" \
-              --title "EVO Player ${VER} (WebDAV)" \
-              --notes "Built from branch \`feature/webdav\` commit \`${SHA}\` (base \`${VER}\`)."
+              --title "EVO Player ${VER} (${TITLE_SUFFIX})" \
+              --notes "Built from branch \`${BRANCH}\` commit \`${SHA}\` (base \`${VER}\`)."
           fi

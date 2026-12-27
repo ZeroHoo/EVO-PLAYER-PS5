@@ -401,7 +401,11 @@ typedef struct evo_agc_device {
         int          me_done;          /* ME + median run for current pair */
         uint32_t     mv_w;             /* width of motion vector grid */
         uint32_t     mv_h;             /* height of motion vector grid */
-        int          last_key[5];
+        uint32_t     res_w;            /* resident frame width */
+        uint32_t     res_h;            /* resident frame height */
+        int          res_fmt;          /* resident frame format (0=RGBA8, 2=R10G10B10A2) */
+        int          res_hdr;          /* g_agc_dev.is_hdr when resident frames were rendered */
+        int          last_key[7];
         int          this_frame;       /* Frame carried interp passes */
         uint32_t     window_frames;
         uint64_t     window_us;
@@ -2959,6 +2963,7 @@ int evo_agc_runtime_set_hdr_output(int enable)
 
     agc_scanout_set_10bit(enable);
     g_agc_dev.is_hdr = enable;
+    evo_agc_motion_smoothing_reset();
     agc_mode_switch_note(enable ? "HDR10 on" : "HDR10 off", switch_t0);
     /* Both buffers still hold pixels in the old format: clear them on their
      * next use, and redraw the video into each. */
@@ -3106,6 +3111,7 @@ int evo_agc_runtime_set_output_rate(evo_vo_rate rate)
             evo_boot_log("agc: display resolution changed to %dx%d, updating scanout", new_w, new_h);
             sceVideoOutUnregisterBuffers(g_agc_dev.video_handle, 0);
             (void)evo_agc_apply_render_size(g_agc_dev.agc_defaults, new_w, new_h);
+            evo_agc_motion_smoothing_reset();
 
             evo_video_buffer_t video_buffers[2] = {
                 {g_agc_dev.scanout_buffers[0], NULL, NULL, NULL},
@@ -3587,6 +3593,11 @@ static int agc_up_bind_target(const agc_up_surface_t *t, int x, int y, int w, in
         up_viewport_scissor(x, y, w, h, g_agc_dev.width, g_agc_dev.height);
         return 0;
     }
+    if (t->addr < EVO_AGC_UP_SLOT_BYTES || (t->addr & 0xffffu) != 0u ||
+        t->width == 0u || t->height == 0u) {
+        g_agc_dev.ring_alloc_fail++;
+        return -1;
+    }
     SceAgcRegister *mrt = alloc_transient_cx(16);
     if (!mrt || !g_agc_dev.agc_defaults ||
         setup_color_target(mrt, g_agc_dev.agc_defaults, (void *)(uintptr_t)t->addr,
@@ -3594,12 +3605,15 @@ static int agc_up_bind_target(const agc_up_surface_t *t, int x, int y, int w, in
         g_agc_dev.ring_alloc_fail++;
         return -1;
     }
-    if (t->fp16) {
+    if (t->fp16 == 1) {
         /* CB_COLOR0_INFO: FORMAT = COLOR_16_16_16_16 (12), NUMBER_TYPE = FLOAT
          * (7), ROUND_MODE = 1 and no BLEND_CLAMP, as Mesa programs a float
          * target. setup_color_target wrote the 8_8_8_8 UNORM encoding. */
         mrt[2].value = (mrt[2].value & ~(0x7cu | 0x700u | 0x8000u)) |
                        (12u << 2) | (7u << 8) | 0x40000u;
+    } else if (t->fp16 == 2) {
+        /* CB_COLOR0_INFO: FORMAT = COLOR_2_10_10_10 (9), UNORM, COMP_SWAP=STD. */
+        mrt[2].value = (mrt[2].value & ~0x7cu) | (9u << 2);
     }
     evo_agc_writer_set_target(&g_agc_dev.current_cb, mrt, 16);
     g_agc_dev.current_layer_target = &s_up_target_sentinel;
@@ -4306,6 +4320,7 @@ int evo_agc_upscale_take_downgrade(void)
 typedef struct {
     int      mode;                        /* EVO_AGC_MOTION_SMOOTH_LOW or HIGH */
     float    phase;
+    int      rt_fmt;                      /* 0 = RGBA8, 2 = R10G10B10A2_UNORM */
     uint32_t src_w, src_h;
     int      x0, y0, x1, y1;
     float    uv[4];
@@ -4396,6 +4411,12 @@ void evo_agc_motion_smoothing_reset(void)
     g_agc_dev.interp.pts_b = -1;
     g_agc_dev.interp.resident_slot_a = UP_SLOT_INTERP_A;
     g_agc_dev.interp.resident_slot_b = UP_SLOT_INTERP_B;
+    g_agc_dev.interp.mv_w = 0;
+    g_agc_dev.interp.mv_h = 0;
+    g_agc_dev.interp.res_w = 0;
+    g_agc_dev.interp.res_h = 0;
+    g_agc_dev.interp.res_fmt = -1;
+    g_agc_dev.interp.res_hdr = -1;
     g_agc_dev.interp.active_plan = 0;
     /* -1 is "nothing to report". The zeroed struct left it at 0, which is
      * EVO_AGC_MOTION_SMOOTH_OFF, so the first take_downgrade() of a session
@@ -4424,14 +4445,20 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
     if (x1 > g_agc_dev.width) x1 = g_agc_dev.width;
     if (y1 > g_agc_dev.height) y1 = g_agc_dev.height;
 
+    const uint32_t pyr_w = (src_w + 3u) / 4u;
+    const uint32_t pyr_h = (src_h + 3u) / 4u;
+    const uint32_t mv_w  = (src_w + 15u) / 16u;
+    const uint32_t mv_h  = (src_h + 15u) / 16u;
+
     if (mode != EVO_AGC_MOTION_SMOOTH_OFF) {
-        if (ten_bit)
-            reason = "10-bit/HDR";
-        else if (g_agc_dev.interp.source_fps >= 49.0)
-            reason = ">= 50 fps";
-        else if (src_w > 1920 || src_h > 1080)
-            reason = "source > 1080p";
-        else if (x1 <= x0 || y1 <= y0 || !up_fits(src_w, src_h, 4u))
+        if (g_agc_dev.interp.source_fps >= 40.0)
+            reason = ">= 40 fps";
+        else if (src_w > 4096u || src_h > 2304u)
+            reason = "source > 4K";
+        else if (src_w < 64u || src_h < 64u || x1 <= x0 || y1 <= y0 ||
+                 !up_fits(src_w, src_h, 4u) ||
+                 !up_fits(pyr_w, pyr_h, 8u) ||
+                 !up_fits(mv_w, mv_h, 8u))
             reason = "size";
         else if (!(g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_PYR].valid &&
                    g_agc_dev.pipelines[EVO_AGC_PIPE_INTERP_ME].valid &&
@@ -4444,9 +4471,8 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
 
     if (reason || mode == EVO_AGC_MOTION_SMOOTH_OFF) {
         g_agc_dev.interp.label = (mode == EVO_AGC_MOTION_SMOOTH_OFF) ? "Off"
-            : !strcmp(reason, ">= 50 fps") ? "Off (>= 50 fps)"
-            : !strcmp(reason, "10-bit/HDR") ? "Off (10-bit/HDR)"
-            : !strcmp(reason, "source > 1080p") ? "Off (source > 1080p)"
+            : !strcmp(reason, ">= 40 fps") ? "Off (>= 40 fps)"
+            : !strcmp(reason, "source > 4K") ? "Off (source > 4K)"
             : !strcmp(reason, "scratch alloc failed") ? "Off (scratch alloc failed)"
             : "Off (unavailable)";
         if (g_agc_dev.interp.cap == EVO_AGC_MOTION_SMOOTH_OFF &&
@@ -4459,8 +4485,8 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
 
     /* The phase is deliberately NOT in the key: it changes every vsync, so
      * keying on it logged a line per presented frame. */
-    const int key[5] = { g_agc_dev.interp.requested, mode, (int)src_w, (int)src_h,
-                         (int)(g_agc_dev.interp.source_fps * 100) };
+    const int key[7] = { g_agc_dev.interp.requested, mode, (int)src_w, (int)src_h,
+                         (int)(g_agc_dev.interp.source_fps * 100), ten_bit, g_agc_dev.is_hdr };
     if (memcmp(key, g_agc_dev.interp.last_key, sizeof(key)) != 0) {
         memcpy(g_agc_dev.interp.last_key, key, sizeof(key));
         if (g_agc_dev.interp.requested != EVO_AGC_MOTION_SMOOTH_OFF) {
@@ -4507,6 +4533,7 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
 
     pl->mode = mode;
     pl->phase = g_agc_dev.interp.phase;
+    pl->rt_fmt = ten_bit ? 2 : 0;
     pl->src_w = src_w;
     pl->src_h = src_h;
     pl->x0 = x0; pl->y0 = y0; pl->x1 = x1; pl->y1 = y1;
@@ -4544,7 +4571,7 @@ static int agc_interp_stage(void)
 /* Motion estimation for the pair now resident, once per source frame: the
  * 24 presented vsyncs a second each re-run only the warp. That is why this
  * can afford a real search. */
-static int agc_interp_run_me(uint32_t src_w, uint32_t src_h, int mode)
+static int agc_interp_run_me(uint32_t src_w, uint32_t src_h, int mode, int rt_fmt)
 {
     const int stage = agc_interp_stage();
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
@@ -4555,8 +4582,8 @@ static int agc_interp_run_me(uint32_t src_w, uint32_t src_h, int mode)
     g_agc_dev.interp.mv_w = mv_w;
     g_agc_dev.interp.mv_h = mv_h;
 
-    agc_up_surface_t surf_a = up_surface(g_agc_dev.interp.resident_slot_a, src_w, src_h, 0);
-    agc_up_surface_t surf_b = up_surface(g_agc_dev.interp.resident_slot_b, src_w, src_h, 0);
+    agc_up_surface_t surf_a = up_surface(g_agc_dev.interp.resident_slot_a, src_w, src_h, rt_fmt);
+    agc_up_surface_t surf_b = up_surface(g_agc_dev.interp.resident_slot_b, src_w, src_h, rt_fmt);
     agc_up_surface_t surf_pyr = up_surface(UP_SLOT_INTERP_PYR, pyr_w, pyr_h, 1);
     agc_up_surface_t surf_mv0 = up_surface(UP_SLOT_INTERP_MV0, mv_w, mv_h, 1);
     agc_up_surface_t surf_mv1 = up_surface(UP_SLOT_INTERP_MV1, mv_w, mv_h, 1);
@@ -4637,8 +4664,8 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
     const uint32_t mv_w = g_agc_dev.interp.mv_w ? g_agc_dev.interp.mv_w : (sw + 15u) / 16u;
     const uint32_t mv_h = g_agc_dev.interp.mv_h ? g_agc_dev.interp.mv_h : (sh + 15u) / 16u;
 
-    agc_up_surface_t surf_a = up_surface(g_agc_dev.interp.resident_slot_a, sw, sh, 0);
-    agc_up_surface_t surf_b = up_surface(g_agc_dev.interp.resident_slot_b, sw, sh, 0);
+    agc_up_surface_t surf_a = up_surface(g_agc_dev.interp.resident_slot_a, sw, sh, ipl->rt_fmt);
+    agc_up_surface_t surf_b = up_surface(g_agc_dev.interp.resident_slot_b, sw, sh, ipl->rt_fmt);
     agc_up_surface_t surf_mv = up_surface(UP_SLOT_INTERP_MV1, mv_w, mv_h, 1);
 
     /* The vector field is read with texelFetch and upsampled in the shader, so
@@ -4664,6 +4691,8 @@ static int agc_interp_run_warp(const agc_interp_plan_t *ipl, const agc_up_plan_t
         if (rc == 0) {
             evo_agc_flush_color_target();
             rc = agc_upscale_run(upl, INT64_MIN);
+        } else {
+            agc_up_restore_scanout();
         }
     } else {
         agc_up_surface_t scan;
@@ -4681,7 +4710,7 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
 {
     static const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     const uint32_t sw = ipl->src_w, sh = ipl->src_h;
-    agc_up_surface_t surf = up_surface(slot, sw, sh, 0);
+    agc_up_surface_t surf = up_surface(slot, sw, sh, ipl->rt_fmt);
     const agc_up_tex_t tex = up_tex(&surf, 1);
     const agc_up_tex_t tex3[3] = { tex, tex, tex };
     float params[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -4694,6 +4723,8 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
         if (rc == 0) {
             evo_agc_flush_color_target();
             rc = agc_upscale_run(upl, INT64_MIN);
+        } else {
+            agc_up_restore_scanout();
         }
     } else {
         agc_up_surface_t scan;
@@ -4867,7 +4898,27 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     /* the upscalers are SDR-only: off for any HDR source, 8-bit ones too */
     const int upscale = agc_upscale_plan(src_w, src_h, ten_bit || hdr_src, sx, sy, &up_plan);
 
-    if (interp_active && pts_us == g_agc_dev.interp.pts_b && g_agc_dev.interp.have_b) {
+    if (interp_active) {
+        if ((g_agc_dev.interp.have_a || g_agc_dev.interp.have_b) &&
+            (g_agc_dev.interp.res_w != src_w ||
+             g_agc_dev.interp.res_h != src_h ||
+             g_agc_dev.interp.res_fmt != interp_plan.rt_fmt ||
+             g_agc_dev.interp.res_hdr != g_agc_dev.is_hdr)) {
+            evo_boot_log("agc interp: stream/output format changed (%ux%u fmt=%d hdr=%d -> %ux%u fmt=%d hdr=%d), resetting",
+                         g_agc_dev.interp.res_w, g_agc_dev.interp.res_h,
+                         g_agc_dev.interp.res_fmt, g_agc_dev.interp.res_hdr,
+                         src_w, src_h, interp_plan.rt_fmt, g_agc_dev.is_hdr);
+            evo_agc_motion_smoothing_reset();
+            g_agc_dev.interp.active_plan = 1;
+        }
+        g_agc_dev.interp.res_w = src_w;
+        g_agc_dev.interp.res_h = src_h;
+        g_agc_dev.interp.res_fmt = interp_plan.rt_fmt;
+        g_agc_dev.interp.res_hdr = g_agc_dev.is_hdr;
+    }
+
+    if (interp_active && pts_us == g_agc_dev.interp.pts_b &&
+        g_agc_dev.interp.have_a && g_agc_dev.interp.have_b && g_agc_dev.interp.me_done) {
         /* Resident frames Frame A and Frame B are already in GPU memory.
          * Run warp with the new vsync phase and present. */
         if (agc_interp_run_warp(&interp_plan, upscale ? &up_plan : NULL) == 0) {
@@ -5101,7 +5152,8 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
 
     /* switch to target scratch surface only now, after every early return above */
     if (target_slot >= 0) {
-        agc_up_surface_t dst_surf = up_surface(target_slot, src_w, src_h, 0);
+        const int dst_fmt = interp_active ? interp_plan.rt_fmt : 0;
+        agc_up_surface_t dst_surf = up_surface(target_slot, src_w, src_h, dst_fmt);
         if (agc_up_bind_target(&dst_surf, 0, 0, (int)src_w, (int)src_h) != 0) {
             agc_up_restore_scanout();
             return -1;
@@ -5120,7 +5172,10 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     if (interp_active) {
         if (g_agc_dev.interp.have_a && g_agc_dev.interp.have_b) {
             if (!g_agc_dev.interp.me_done) {
-                agc_interp_run_me(src_w, src_h, interp_plan.mode);
+                if (agc_interp_run_me(src_w, src_h, interp_plan.mode, interp_plan.rt_fmt) != 0) {
+                    agc_up_restore_scanout();
+                    return -1;
+                }
                 g_agc_dev.interp.me_done = 1;
             }
             if (agc_interp_run_warp(&interp_plan, upscale ? &up_plan : NULL) != 0)

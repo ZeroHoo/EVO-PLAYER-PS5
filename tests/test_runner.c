@@ -1010,20 +1010,17 @@ static void test_iptv_broken_playlist(void)
 
 static int simulate_interp_plan(uint32_t src_w, uint32_t src_h, int ten_bit, double fps, int requested_mode, const char **out_reason)
 {
+    (void)ten_bit;
     if (requested_mode == 0) {
         if (out_reason) *out_reason = "Off";
         return 0;
     }
-    if (ten_bit) {
-        if (out_reason) *out_reason = "10-bit/HDR";
+    if (fps >= 40.0) {
+        if (out_reason) *out_reason = ">= 40 fps";
         return 0;
     }
-    if (fps >= 49.0) {
-        if (out_reason) *out_reason = ">= 50 fps";
-        return 0;
-    }
-    if (src_w > 1920 || src_h > 1080) {
-        if (out_reason) *out_reason = "source > 1080p";
+    if (src_w > 4096 || src_h > 2304) {
+        if (out_reason) *out_reason = "source > 4K";
         return 0;
     }
     if (out_reason) *out_reason = (requested_mode == 1) ? "Low (Smooth)" : "High (Ultra Smooth)";
@@ -1041,31 +1038,39 @@ static void test_frame_interpolation(void)
 {
     TEST_START("Frame Interpolation: Phase Calculation, Bypass & Settings");
 
-    /* 1. Bypass Evaluation Rules (#105 spec: auto-off for sources >= 50 fps, 10-bit/HDR, or > 1080p) */
+    /* 1. Bypass Evaluation Rules (4K 10-bit HDR/SDR enabled, bypass >= 40 fps or > 4K) */
     const char *reason = NULL;
 
-    /* 10-bit / HDR bypass */
-    TEST_ASSERT(simulate_interp_plan(1920, 1080, 1, 23.976, 2, &reason) == 0, "10-bit source must bypass interpolation");
-    TEST_ASSERT(strcmp(reason, "10-bit/HDR") == 0, "Bypass reason mismatch for 10-bit");
+    /* 10-bit / HDR allowed at 1080p and 4K */
+    TEST_ASSERT(simulate_interp_plan(1920, 1080, 1, 23.976, 2, &reason) == 1, "1080p 10-bit 23.976fps must be eligible");
+    TEST_ASSERT(simulate_interp_plan(3840, 2160, 1, 23.976, 2, &reason) == 1, "4K 10-bit 23.976fps must be eligible");
+    TEST_ASSERT(simulate_interp_plan(3840, 2160, 0, 24.0, 2, &reason) == 1, "4K 8-bit 24fps must be eligible");
+    TEST_ASSERT(simulate_interp_plan(4096, 2160, 1, 25.0, 1, &reason) == 1, "DCI 4K 10-bit 25fps must be eligible");
+    TEST_ASSERT(simulate_interp_plan(3840, 2160, 1, 29.97, 2, &reason) == 1, "4K 10-bit 29.97fps must be eligible");
+    TEST_ASSERT(simulate_interp_plan(3840, 2160, 1, 30.0, 2, &reason) == 1, "4K 10-bit 30fps must be eligible");
+    TEST_ASSERT(simulate_interp_plan(3840, 2160, 1, 39.9, 2, &reason) == 1, "4K 10-bit 39.9fps must be eligible");
 
-    /* High frame rate bypass (>= 50 fps) */
+    /* High frame rate bypass (>= 40 fps) */
+    TEST_ASSERT(simulate_interp_plan(1920, 1080, 0, 40.0, 1, &reason) == 0, "40 fps source must bypass interpolation");
+    TEST_ASSERT(strcmp(reason, ">= 40 fps") == 0, "Bypass reason mismatch for 40 fps");
+
+    TEST_ASSERT(simulate_interp_plan(3840, 2160, 1, 48.0, 2, &reason) == 0, "48 fps source must bypass interpolation");
+    TEST_ASSERT(strcmp(reason, ">= 40 fps") == 0, "Bypass reason mismatch for 48 fps");
+
     TEST_ASSERT(simulate_interp_plan(1920, 1080, 0, 50.0, 1, &reason) == 0, "50 fps source must bypass interpolation");
-    TEST_ASSERT(strcmp(reason, ">= 50 fps") == 0, "Bypass reason mismatch for 50 fps");
+    TEST_ASSERT(strcmp(reason, ">= 40 fps") == 0, "Bypass reason mismatch for 50 fps");
 
     TEST_ASSERT(simulate_interp_plan(1920, 1080, 0, 59.94, 2, &reason) == 0, "59.94 fps source must bypass interpolation");
-    TEST_ASSERT(strcmp(reason, ">= 50 fps") == 0, "Bypass reason mismatch for 59.94 fps");
+    TEST_ASSERT(strcmp(reason, ">= 40 fps") == 0, "Bypass reason mismatch for 59.94 fps");
 
     TEST_ASSERT(simulate_interp_plan(1920, 1080, 0, 60.0, 2, &reason) == 0, "60 fps source must bypass interpolation");
-    TEST_ASSERT(strcmp(reason, ">= 50 fps") == 0, "Bypass reason mismatch for 60 fps");
+    TEST_ASSERT(strcmp(reason, ">= 40 fps") == 0, "Bypass reason mismatch for 60 fps");
 
-    /* High resolution bypass (> 1080p) */
-    TEST_ASSERT(simulate_interp_plan(3840, 2160, 0, 24.0, 2, &reason) == 0, "4K source must bypass interpolation");
-    TEST_ASSERT(strcmp(reason, "source > 1080p") == 0, "Bypass reason mismatch for 4K");
+    /* Above 4K bypass */
+    TEST_ASSERT(simulate_interp_plan(7680, 4320, 1, 24.0, 2, &reason) == 0, "8K source must bypass interpolation");
+    TEST_ASSERT(strcmp(reason, "source > 4K") == 0, "Bypass reason mismatch for 8K");
 
-    TEST_ASSERT(simulate_interp_plan(2560, 1440, 0, 24.0, 1, &reason) == 0, "1440p source must bypass interpolation");
-    TEST_ASSERT(strcmp(reason, "source > 1080p") == 0, "Bypass reason mismatch for 1440p");
-
-    /* Eligible SDR streams <= 1080p and < 50 fps */
+    /* Eligible SDR streams <= 4K and < 40 fps */
     TEST_ASSERT(simulate_interp_plan(1920, 1080, 0, 23.976, 1, &reason) == 1, "1080p 24fps SDR must be eligible");
     TEST_ASSERT(strcmp(reason, "Low (Smooth)") == 0, "Expected Low (Smooth) label");
 
@@ -1155,6 +1160,31 @@ static void test_frame_interpolation(void)
 
     pb.next_pts_us = pb.display_pts_us + 150000; /* > 120000 us */
     TEST_ASSERT(pp_playback_get_interp_phase(&pb, &phase) == 0, "Dur > 120000us must be rejected");
+
+    /* Clock offset compensation when interp_active is enabled */
+    pb.display_pts_us = 3000000;
+    pb.next_pts_us = pb.display_pts_us + frame_dur_us;
+    pb.prev_pts_us = pb.display_pts_us - frame_dur_us;
+    pp_playback_set_interp_active(&pb, 1);
+    now = test_now_us();
+    pb.clock.host_start_us = now;
+    pb.clock.media_start_pts_us = pb.display_pts_us;
+    rc = pp_playback_get_interp_phase(&pb, &phase);
+    TEST_ASSERT(rc == 1 && fabsf(phase - (8333.0f / (float)frame_dur_us)) < 0.02f,
+                "Active interp before ramp must include +8333us sampling offset");
+
+    pb.interp_lead_us = frame_dur_us + 8333;
+    now = test_now_us();
+    pb.clock.host_start_us = now;
+    pb.clock.media_start_pts_us = pb.display_pts_us - frame_dur_us;
+    rc = pp_playback_get_interp_phase(&pb, &phase);
+    TEST_ASSERT(rc == 1 && fabsf(phase - (8333.0f / (float)frame_dur_us)) < 0.02f,
+                "Converged interp lead must compensate 1-frame hold + 8333us");
+
+    pp_playback_set_interp_active(&pb, 0);
+    pp_playback_notify_seek_begin(&pb, 4000000);
+    TEST_ASSERT(pp_playback_get_interp_lead_us(&pb) == 0, "Seek must reset interp_lead_us");
+    pb.seek_discarding = 0;
 
     /* 3. Settings Persistence Format Validation */
     /* Verify line 22 parsing logic for MotionSmoothing enum */

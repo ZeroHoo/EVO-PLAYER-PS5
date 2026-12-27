@@ -2175,11 +2175,12 @@ int Application::run() {
              * interpolate at: paused, scrubbing, between files. Phase 0.0 would
              * hand back frame A and the picture would jump back one frame on
              * every pause. */
+            bool smoothing_active = evo_agc_motion_smoothing_is_active() && !is_paused && !is_scrubbing && !g_pp_pb.seek_discarding;
+            pp_playback_set_interp_active(&g_pp_pb, smoothing_active ? 1 : 0);
+
             float interp_phase = 1.0f;
             int valid_phase = pp_playback_get_interp_phase(&g_pp_pb, &interp_phase);
             evo_agc_motion_smoothing_set_phase(valid_phase ? interp_phase : 1.0f);
-
-            bool smoothing_active = evo_agc_motion_smoothing_is_active() && !is_paused && !is_scrubbing && !g_pp_pb.seek_discarding;
 
             /* Steady presents: while a picture is up, present on every
              * refresh, as a paused picture already does. Presenting only on

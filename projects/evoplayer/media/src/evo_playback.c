@@ -557,7 +557,10 @@ int decode_next_video_frame(void)
                 video_rel = 0.0;
             audio_rel = audio_clock_seconds;
             /* #170: the audio delay moves the target, so video leads (or lags) audio on purpose. */
-            behind = audio_rel + (double)s_audio_delay_ms / 1000.0 - video_rel; /* >0 => video late; <0 => video early */
+            const int64_t interp_lead_us = g_pp_pb.active ? pp_playback_get_interp_lead_us(&g_pp_pb) : 0;
+            const double interp_lead_s = (double)interp_lead_us / 1000000.0 +
+                                         ((g_pp_pb.active && g_pp_pb.interp_active) ? 0.016 : 0.0);
+            behind = audio_rel + interp_lead_s + (double)s_audio_delay_ms / 1000.0 - video_rel; /* >0 => video late; <0 => video early */
 
             if (seek_discarding) {
                 /* no pacing - the frame is about to be thrown away */
@@ -586,7 +589,7 @@ int decode_next_video_frame(void)
                         sleep_us = 500;
                     usleep(sleep_us);
                     audio_rel = audio_clock_seconds;
-                    behind = audio_rel + (double)s_audio_delay_ms / 1000.0 - video_rel;
+                    behind = audio_rel + interp_lead_s + (double)s_audio_delay_ms / 1000.0 - video_rel;
                     wait_iters++;
                     if (audio_rel <= audio_at_wait + 0.0005)
                         stuck_iters++;
