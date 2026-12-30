@@ -200,7 +200,9 @@ ifeq ($(AGC_DEVICE),1)
         media/src/evo_agc_transient_ring.c \
         media/src/evo_agc_writer.c \
         media/src/evo_agc_shader_header.c \
-        media/src/evo_agc_runtime.c
+        media/src/evo_agc_runtime.c \
+        media/src/evo_lsfg_bridge.c \
+        src/evo_lsfg_imports.c
     # EVO_AGC_HAVE_VIDEO_PIPES: the four video pipelines are converted to .pipe
     # and compiled by tools/build_agc_pipes.py, so the video present path is
     # live. Drop it to bring the runtime up with the UI pipeline only.

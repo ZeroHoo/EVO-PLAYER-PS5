@@ -11,16 +11,22 @@ intermediate frames so 24 fps film moves at the panel's refresh rate. It will
 never be artefact-free: the frames it shows were never photographed, and where
 the motion search is wrong the picture is wrong with it.
 
-| Mode | Search | Synthesis |
+| Mode | Built-in | LSFG 3.1 (requires user `Lossless.dll`) |
 |---|---|---|
 | **Off** | — | the pre-#105 path, byte for byte |
-| **Low** | coarse-to-fine down to **whole pixels** | warp capped at 20 px, half strength |
-| **High** | coarse-to-fine down to **quarter-pel** | warp capped at 56 px, full strength |
+| **Low** | coarse-to-fine down to **whole pixels**, warp capped at 20 px, half strength | **50%** optical-flow scale |
+| **High** | coarse-to-fine down to **quarter-pel**, warp capped at 56 px, full strength | **75%** optical-flow scale |
+| **Max** | executes as **High** | **100%** optical-flow scale |
 
-It turns itself off for sources it cannot help or cannot afford: **≥ 50 fps**
-(already smooth), **10-bit / HDR** (the pipeline is 8-bit RGBA), **above
-1080p**, and when the GPU budget says so. The OSD badge and
-`evo_agc_motion_smoothing_label()` name the reason.
+**Output rate cap: 60 fps max.** Frame generation targets a 60 Hz scanout
+(`EVO_VO_RATE_DEFAULT`, 59.94/60 Hz). While motion smoothing is eligible
+(`< 40 fps`), EVO pins VideoOut to 60 Hz rather than switching to 120 Hz or
+24p, and on a display locked at 120 Hz it throttles synthesis to at most 60
+frames/s (holding each synthesized frame for two 120 Hz refreshes). It turns
+itself off for **≥ 40 fps** sources (already near or at 60 fps), **24p matched
+output**, **above 4K** (`> 4096×2304`; DCI 4K `4096×2160` and 10-bit HDR10 PQ /
+SDR are supported), and when the 12 ms GPU budget says so (`Max → High → Low →
+Off`). The OSD badge and `evo_agc_motion_smoothing_label()` name the reason.
 
 ## The passes
 

@@ -614,6 +614,19 @@ void pp_playback_set_interp_active(pp_playback *pb, int active)
         pthread_mutex_unlock(mtx(pb));
 }
 
+int pp_playback_is_interp_active(pp_playback *pb)
+{
+    if (!pb)
+        return 0;
+    int active = 0;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    active = pb->interp_active;
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
+    return active;
+}
+
 int64_t pp_playback_get_interp_lead_us(pp_playback *pb)
 {
     if (!pb)

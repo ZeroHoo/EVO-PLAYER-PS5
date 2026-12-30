@@ -2030,49 +2030,69 @@ int Application::run() {
          */
         const RefreshRateMode rrMode = m_settingsService ? m_settingsService->getRefreshRateMode()
                                                          : RefreshRateMode::Off;
-        /* Experimental match video wins over PlaybackOnly; Always keeps 120 Hz. */
+        /* Experimental match video wins over PlaybackOnly; Always keeps 120 Hz
+         * except while < 40 fps motion smoothing is active (capped at 60 fps). */
+        const bool rrAlways = rrMode == RefreshRateMode::Always &&
+                              evo_agc_runtime_supports_120hz();
         const bool rrMatch = rrMode != RefreshRateMode::Always && m_settingsService &&
                              m_settingsService->isMatchVideoRateEnabled();
         const bool rrPlayback = !rrMatch && rrMode == RefreshRateMode::PlaybackOnly &&
                                 evo_agc_runtime_supports_120hz();
-        if (rrPlayback || rrMatch) {
+        const bool wantSmoothing = m_settingsService &&
+                                   m_settingsService->getMotionSmoothing() != MotionSmoothing::Off;
+        {
             static int s_wait_frames = 0;
             /* The last rate asked for, so a refused mode is not retried every frame. */
             static evo_vo_rate s_asked = evo_agc_runtime_get_output_rate();
-            evo_vo_rate want = s_asked;
-            const bool can120 = evo_agc_runtime_supports_120hz() != 0;
-            if (isSurround) {
-                want = (rrPlayback && can120) ? EVO_VO_RATE_119_88 : EVO_VO_RATE_DEFAULT;
-            } else if (!isPlayer) {
-                want = EVO_VO_RATE_DEFAULT;
-            } else if (m_playbackController && m_playbackController->isActive()) {
-                if (m_playbackController->isMusicMode()) {
-                    want = EVO_VO_RATE_DEFAULT;
-                } else {
-                    const double fps = evo_pb_video_fps();
-                    if (fps > 1.0)
-                        want = rrPlayback ? (fits_rate(fps, 119.88) ? EVO_VO_RATE_119_88 : EVO_VO_RATE_DEFAULT)
-                                          : match_video_rate(fps, can120);
+            if (rrAlways || rrPlayback || rrMatch) {
+                const evo_vo_rate baseRate = rrAlways ? EVO_VO_RATE_119_88 : EVO_VO_RATE_DEFAULT;
+                evo_vo_rate want = s_asked;
+                const bool can120 = evo_agc_runtime_supports_120hz() != 0;
+                if (isSurround) {
+                    want = ((rrAlways || rrPlayback) && can120) ? EVO_VO_RATE_119_88 : EVO_VO_RATE_DEFAULT;
+                } else if (!isPlayer) {
+                    want = baseRate;
+                } else if (m_playbackController && m_playbackController->isActive()) {
+                    if (m_playbackController->isMusicMode()) {
+                        want = baseRate;
+                    } else {
+                        const double fps = evo_pb_video_fps();
+                        if (fps > 1.0) {
+                            /* Frame generation max output is 60 fps: drive VideoOut at
+                             * 60 Hz (DEFAULT) whenever motion smoothing is eligible (< 40 fps). */
+                            if (wantSmoothing && fps < 40.0)
+                                want = EVO_VO_RATE_DEFAULT;
+                            else if (rrAlways)
+                                want = EVO_VO_RATE_119_88;
+                            else if (rrPlayback)
+                                want = fits_rate(fps, 119.88) ? EVO_VO_RATE_119_88 : EVO_VO_RATE_DEFAULT;
+                            else
+                                want = match_video_rate(fps, can120);
+                        }
+                    }
                 }
-            }
-            /* A pending HDR retype goes to the screen before the rate change.
-             * Bounded: if nothing flips for half a second, switch anyway. */
-            const evo_vo_rate have = evo_agc_runtime_get_output_rate();
-            const bool hold = evo_agc_runtime_mode_switch_pending() && s_wait_frames < 30;
-            if (want != s_asked && hold) {
-                ++s_wait_frames;
-            } else if (want != s_asked) {
-                EVO_LOGI("refresh", "%s -> %s (%s player=%d surround=%d fps=%.3f)",
-                       evo_agc_runtime_output_rate_name(have), evo_agc_runtime_output_rate_name(want),
-                       rrPlayback ? "playback-only" : "match-video",
-                       isPlayer ? 1 : 0, isSurround ? 1 : 0, evo_pb_video_fps());
-                if (evo_agc_runtime_set_output_rate(want) != 0 &&
-                    (want == EVO_VO_RATE_23_976 || want == EVO_VO_RATE_24) && can120) {
-                    /* Refused: 120 Hz still repeats film evenly (5:5). 50 Hz
-                     * content gains nothing from it, so it stays default. */
-                    evo_agc_runtime_set_output_rate(EVO_VO_RATE_119_88);
+                /* A pending HDR retype goes to the screen before the rate change.
+                 * Bounded: if nothing flips for half a second, switch anyway. */
+                const evo_vo_rate have = evo_agc_runtime_get_output_rate();
+                const bool hold = evo_agc_runtime_mode_switch_pending() && s_wait_frames < 30;
+                if (want != s_asked && hold) {
+                    ++s_wait_frames;
+                } else if (want != s_asked) {
+                    EVO_LOGI("refresh", "%s -> %s (%s player=%d surround=%d fps=%.3f smooth=%d)",
+                           evo_agc_runtime_output_rate_name(have), evo_agc_runtime_output_rate_name(want),
+                           rrAlways ? "always-120" : (rrPlayback ? "playback-only" : "match-video"),
+                           isPlayer ? 1 : 0, isSurround ? 1 : 0, evo_pb_video_fps(), wantSmoothing ? 1 : 0);
+                    if (evo_agc_runtime_set_output_rate(want) != 0 &&
+                        (want == EVO_VO_RATE_23_976 || want == EVO_VO_RATE_24) && can120) {
+                        /* Refused: 120 Hz still repeats film evenly (5:5). 50 Hz
+                         * content gains nothing from it, so it stays default. */
+                        evo_agc_runtime_set_output_rate(EVO_VO_RATE_119_88);
+                    }
+                    s_asked = want;
+                    s_wait_frames = 0;
                 }
-                s_asked = want;
+            } else {
+                s_asked = evo_agc_runtime_get_output_rate();
                 s_wait_frames = 0;
             }
         }
@@ -2165,6 +2185,7 @@ int Application::run() {
 
             /* #105: query motion smoothing phase from presentation clock */
             if (m_settingsService) {
+                evo_agc_motion_smoothing_set_model(static_cast<int>(m_settingsService->getMotionModel()));
                 evo_agc_motion_smoothing_set_mode(static_cast<int>(m_settingsService->getMotionSmoothing()));
             }
             double video_fps = evo_pb_video_fps();
@@ -2286,7 +2307,9 @@ int Application::run() {
 
                 const int sm_capped = evo_agc_motion_smoothing_take_downgrade();
                 if (sm_capped >= 0)
-                    toast("SMOOTHING", sm_capped == static_cast<int>(MotionSmoothing::Low)
+                    toast("SMOOTHING", sm_capped == static_cast<int>(MotionSmoothing::High)
+                                           ? "GPU over budget - using High smoothing"
+                                           : sm_capped == static_cast<int>(MotionSmoothing::Low)
                                            ? "GPU over budget - using Low smoothing"
                                            : "GPU over budget - turned off");
                 int is_direct = (evo_pb_active_backend() == EVO_VDEC_BACKEND_NATIVE && !f.held && f.uv != nullptr) ? 1 : 0;

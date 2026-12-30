@@ -109,8 +109,18 @@ enum class AiNetwork : int {
 // EVO_AGC_MOTION_SMOOTH_* in evo_agc_runtime.h.
 enum class MotionSmoothing : int {
     Off = 0,
-    Low = 1,    // whole-pixel search, short half-strength warp
-    High = 2    // quarter-pel search, full-strength warp
+    Low = 1,    // Built-in: whole-pixel search, half-strength warp; LSFG 3.1: 50% flow scale
+    High = 2,   // Built-in: quarter-pel search, full-strength warp; LSFG 3.1: 75% flow scale
+    Max = 3     // LSFG 3.1: 100% flow scale (falls back to High on Built-in)
+};
+
+// Frame interpolation model (Settings -> Experimental -> MOTION MODEL).
+// Values match EVO_AGC_MOTION_MODEL_* in evo_agc_runtime.h.
+// Lsfg4 is reserved in the enum and not yet exposed in the UI.
+enum class MotionModel : int {
+    BuiltIn = 0,
+    Lsfg3 = 1,
+    Lsfg4 = 2
 };
 
 // Deep Blacks (#119): pulls elevated shadows down to true OLED black in the

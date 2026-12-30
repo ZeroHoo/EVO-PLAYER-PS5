@@ -100,6 +100,8 @@ __pycache__/
 
 *.o
 *.a
+!third_party/ps5vk-prebuilt/**/*.a
+!third_party/ps5vk-prebuilt/**/*.o
 *.so
 *.so.*
 *.elf
@@ -401,6 +403,8 @@ projects/evoplayer/assets/nuvio/
 projects/evoplayer/assets/bps5/
 # RADV for the title (tools/build_radv.sh + tools/build_radv_so.sh)
 projects/evoplayer/assets/radv/
+# LSFG 3.1 module built by tools/build_lsfg_so.sh
+projects/evoplayer/assets/lsfg/
 
 # Loose scratch dropped straight into output/ (test configs, notes, patches, helper scripts).
 # Tracked files there (.gitkeep, vo.log) stay tracked.

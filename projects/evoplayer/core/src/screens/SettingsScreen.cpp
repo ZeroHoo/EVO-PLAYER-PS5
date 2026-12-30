@@ -102,6 +102,7 @@ enum class SettingKey : int {
     QuitEvo,
     /* EXPERIMENTAL */
     MotionSmoothing,
+    MotionModel,
     MatchVideoRate,
     DeepBlacks,
     WebBrowser,
@@ -150,7 +151,9 @@ const PreviewSpec kPreviews[] = {
     {SettingKey::AiRestore, EVO_RMLUI_PREVIEW_AI_NETWORK,
      "Cleans blur, ringing and compression noise from anime before the AI upscale (Anime4K Restore, mpv's Mode A). Costs about as much GPU as the Large network."},
     {SettingKey::MotionSmoothing, EVO_RMLUI_PREVIEW_MOTION,
-     "Pans and sports look fluid. Films can look too smooth, and fast motion can show haloes."},
+     "Pans and sports look fluid (interpolated up to 60 fps max; sources >= 40 fps play natively). With LSFG 3.1, Low/High/Max map to 50%/75%/100% flow scale."},
+    {SettingKey::MotionModel, EVO_RMLUI_PREVIEW_INFO,
+     "Built-in uses EVO's fast block-matching interpolator. LSFG 3.1 runs Lossless Scaling's optical-flow model on the PS5 GPU (bring your own Lossless.dll to /data/evoplayer/lsfg/Lossless.dll or /mnt/usb0/Lossless.dll)."},
     {SettingKey::RefreshRate, EVO_RMLUI_PREVIEW_REFRESH,
      "24 fps film plays more evenly on a 120 Hz output. The TV goes black briefly on each switch."},
     {SettingKey::MatchVideoRate, EVO_RMLUI_PREVIEW_MATCH_RATE,
@@ -265,7 +268,7 @@ const SettingKey kSystemKeys[] = {
  * nobody turns one on expecting a shipped feature, and they default to off.
  */
 const SettingKey kExperimentalKeys[] = {
-    SettingKey::MotionSmoothing, SettingKey::MatchVideoRate, SettingKey::DeepBlacks,
+    SettingKey::MotionSmoothing, SettingKey::MotionModel, SettingKey::MatchVideoRate, SettingKey::DeepBlacks,
     SettingKey::WebBrowser,
 };
 
@@ -401,11 +404,19 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
         }
         break;
 
-    case SettingKey::MotionSmoothing:
+    case SettingKey::MotionSmoothing: {
+        const bool isLsfg = (settings->getMotionModel() == MotionModel::Lsfg3);
+        const int optCount = isLsfg ? 4 : 3;
+        int cur = static_cast<int>(settings->getMotionSmoothing());
+        if (cur < 0) cur = 0;
+        if (!isLsfg && cur >= 3) cur = 2; /* Built-in hides MAX and runs it as HIGH */
+        else if (cur >= optCount) cur = optCount - 1;
         d = valueDef(key, "MOTION SMOOTHING",
-                     "24 -> 60 FPS ON THE GPU - SOFT EDGES AND HALOES AROUND FAST MOTION",
-                     "../icons/icon_wind.png", 3, static_cast<int>(settings->getMotionSmoothing()));
-        for (int i = 0; i < 3; ++i)
+                     isLsfg
+                         ? "LSFG 3.1 UP TO 60 FPS MAX - FLOW SCALE: LOW = 50%, HIGH = 75%, MAX = 100%"
+                         : "24 -> 60 FPS MAX ON THE GPU - SOFT EDGES AND HALOES AROUND FAST MOTION",
+                     "../icons/icon_wind.png", optCount, cur);
+        for (int i = 0; i < optCount; ++i)
             d.opt_label[i] = settings->getMotionSmoothingName(static_cast<MotionSmoothing>(i));
         /*
          * Interpolation invents frames from the picture it is handed, so it
@@ -416,6 +427,24 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
         if (settings->getUpscaler() == Upscaler::AI)
             d.detail = "AI UPSCALING IS ON - THE TWO STACK, EXPECT HEAVY ARTEFACTS";
         break;
+    }
+
+    case SettingKey::MotionModel: {
+        /* UI exposes Built-in (0) and LSFG 3.1 (1); LSFG 4.0 is reserved in enum. */
+        const int cur = (settings->getMotionModel() == MotionModel::Lsfg3) ? 1 : 0;
+        d = valueDef(key, "MOTION MODEL",
+                     "BUILT-IN OPTICAL FLOW OR LOSSLESS SCALING 3.1 (REQUIRES LOSSLESS.DLL)",
+                     "../icons/icon_brain.png", 2, cur);
+        d.opt_label[0] = settings->getMotionModelName(MotionModel::BuiltIn);
+        d.opt_label[1] = settings->getMotionModelName(MotionModel::Lsfg3);
+        if (settings->getMotionSmoothing() == MotionSmoothing::Off) {
+            d.disabled = true;
+            d.detail = "ONLY USED WHEN MOTION SMOOTHING IS ON";
+        } else if (cur == 1 && !evo_agc_motion_smoothing_lsfg_available()) {
+            d.detail = "LOSSLESS.DLL NOT FOUND (/DATA/EVOPLAYER/LSFG/LOSSLESS.DLL) - FALLS BACK TO BUILT-IN";
+        }
+        break;
+    }
 
     case SettingKey::RefreshRate:
         d = valueDef(key, "120 HZ OUTPUT", "SMOOTHER 24 FPS - THE TV GOES BLACK BRIEFLY ON EACH SWITCH",
@@ -1084,6 +1113,7 @@ void applyOption(SettingKey key, int opt) {
     case SettingKey::AiNetwork:      st->setAiNetwork(static_cast<AiNetwork>(opt)); break;
     case SettingKey::DeepBlacks:     st->setDeepBlacks(static_cast<DeepBlacks>(opt)); break;
     case SettingKey::MotionSmoothing: st->setMotionSmoothing(static_cast<MotionSmoothing>(opt)); break;
+    case SettingKey::MotionModel:     st->setMotionModel(opt == 1 ? MotionModel::Lsfg3 : MotionModel::BuiltIn); break;
     case SettingKey::HdrOutput:      st->setHdrOutputMode(static_cast<HdrOutputMode>(opt)); break;
     case SettingKey::HdrPeak:        st->setHdrPeak(static_cast<HdrPeak>(opt)); break;
     case SettingKey::AudioLanguage:  st->setAudioLanguage(static_cast<PreferredLanguage>(opt)); break;

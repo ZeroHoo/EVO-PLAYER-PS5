@@ -84,6 +84,10 @@ public:
     void setMotionSmoothing(MotionSmoothing smoothing) override { m_motionSmoothing = smoothing; }
     const char* getMotionSmoothingName(MotionSmoothing smoothing) const override;
 
+    MotionModel getMotionModel() const override { return m_motionModel; }
+    void setMotionModel(MotionModel model) override { m_motionModel = model; }
+    const char* getMotionModelName(MotionModel model) const override;
+
     DeepBlacks getDeepBlacks() const override { return m_deepBlacks; }
     void setDeepBlacks(DeepBlacks mode) override { m_deepBlacks = mode; }
     const char* getDeepBlacksName(DeepBlacks mode) const override;
@@ -179,6 +183,7 @@ private:
     AiNetwork m_aiNetwork = AiNetwork::Auto;
     bool m_aiRestoreEnabled = false;
     MotionSmoothing m_motionSmoothing = MotionSmoothing::Off;
+    MotionModel m_motionModel = MotionModel::BuiltIn;
     DeepBlacks m_deepBlacks = DeepBlacks::Off;
     RefreshRateMode m_refreshRateMode = RefreshRateMode::Off;
     HdrOutputMode m_hdrOutputMode = HdrOutputMode::Auto;

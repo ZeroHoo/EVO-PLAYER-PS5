@@ -1721,14 +1721,24 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
 
             /* #105: what motion smoothing did to the last frame */
             static const struct { const char* label; const char* badge; int active; } k_sm[] = {
-                { "Low",                    "SMOOTHING · LOW",      1 },
-                { "High",                   "SMOOTHING · HIGH",     1 },
-                { "Off (>= 50 fps)",        "SMOOTH OFF · HIGH FPS", 0 },
-                { "Off (10-bit/HDR)",       "SMOOTH OFF · 10-BIT",  0 },
-                { "Off (source > 1080p)",   "SMOOTH OFF · 4K",      0 },
-                { "Off (unavailable)",      "SMOOTH OFF",           0 },
-                { "Off (scratch alloc failed)", "SMOOTH OFF",       0 },
-                { "Off (GPU over budget)",  "SMOOTH OFF · CAPPED",  0 },
+                { "Low",                             "SMOOTHING · LOW",        1 },
+                { "High",                            "SMOOTHING · HIGH",       1 },
+                { "LSFG 3.1 (50%)",                  "LSFG 3.1 · LOW",         1 },
+                { "LSFG 3.1 (75%)",                  "LSFG 3.1 · HIGH",        1 },
+                { "LSFG 3.1 (100%)",                 "LSFG 3.1 · MAX",         1 },
+                { "Low (Built-in, no Lossless.dll)", "SMOOTH · NO DLL",        1 },
+                { "High (Built-in, no Lossless.dll)","SMOOTH · NO DLL",        1 },
+                { "Low (Built-in, LSFG failed)",     "SMOOTH · FALLBACK",      1 },
+                { "High (Built-in, LSFG failed)",    "SMOOTH · FALLBACK",      1 },
+                { "Off (>= 40 fps)",                 "SMOOTH OFF · HIGH FPS",  0 },
+                { "Off (>= 50 fps)",                 "SMOOTH OFF · HIGH FPS",  0 },
+                { "Off (24p output)",                "SMOOTH OFF · 24P",       0 },
+                { "Off (10-bit/HDR)",                "SMOOTH OFF · 10-BIT",    0 },
+                { "Off (source > 4K)",               "SMOOTH OFF · >4K",       0 },
+                { "Off (source > 1080p)",            "SMOOTH OFF · 4K",        0 },
+                { "Off (unavailable)",               "SMOOTH OFF",             0 },
+                { "Off (scratch alloc failed)",      "SMOOTH OFF",             0 },
+                { "Off (GPU over budget)",           "SMOOTH OFF · CAPPED",    0 },
             };
             const char* sm = evo_agc_motion_smoothing_label();
             for (const auto& e : k_sm) {

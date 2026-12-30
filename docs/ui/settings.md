@@ -56,7 +56,8 @@ its real effect (#158). A row can be disabled by another setting, and then says 
 | | Memory | shows Standard or Pro memory mode ([../hardware/memory-budget.md](../hardware/memory-budget.md)) |
 | | Software update | action: check, download, verify, install ([../build/release.md](../build/release.md#in-app-update)) |
 | | Quit EVO | action: releases everything; close from the switcher |
-| **Experimental** (unfinished, default off) | Motion smoothing | Off, Low, High ([../hardware/motion-smoothing.md](../hardware/motion-smoothing.md)) |
+| **Experimental** (unfinished, default off) | Motion smoothing | Off, Low, High (plus Max when Motion model is LSFG 3.1: Low=50%, High=75%, Max=100% flow scale) ([../hardware/motion-smoothing.md](../hardware/motion-smoothing.md)) |
+| | Motion model | Built-in, LSFG 3.1 (Lossless Scaling optical flow; requires user-provided `Lossless.dll` in `/data/evoplayer/lsfg/Lossless.dll` or `/mnt/usb0/Lossless.dll`). Only used when Motion smoothing is on |
 | | Match video frame rate | off, on ([../hardware/refresh-rate-modes.md](../hardware/refresh-rate-modes.md)) |
 | | Deep blacks | Off, Low, High (pulls raised shadows to true black on OLED) |
 
@@ -86,6 +87,8 @@ and read with a single `fscanf`:
                                                                                33 subtitle language
                                                                                34 play best addon stream
                                                                                35 skip intros & credits
+                                                                               ...
+                                                                               50 motion model (0=Built-in, 1=LSFG 3.1)
 ```
 
 A line is applied only if the file has that many (`readCount >= N`), so an older file

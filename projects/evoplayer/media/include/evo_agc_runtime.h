@@ -377,14 +377,24 @@ int         evo_agc_upscale_take_downgrade(void);
 
 /* #105 frame interpolation (motion smoothing 24 -> 60 fps).
  *
- * Settings -> Experimental -> MOTION SMOOTHING (Off / Low / High).
- * High searches to quarter-pel and warps at full strength; Low stops the
- * search at whole pixels and keeps the warp short and half-strength.
- * Automatically off for sources >= 50 fps, 10-bit/HDR, or 4K. */
+ * Settings -> Experimental -> MOTION SMOOTHING (Off / Low / High / Max) and
+ * MOTION MODEL (Built-in / LSFG 3.1; LSFG 4.0 reserved).
+ * Built-in: High searches to quarter-pel and warps at full strength; Low stops
+ * the search at whole pixels and keeps the warp short and half-strength (Max
+ * executes as High).
+ * LSFG 3.1: Low = 50% flow scale, High = 75%, Max = 100%, auto-downgrading
+ * Max -> High -> Low -> Off when over GPU budget.
+ * Automatically off for sources >= 40 fps. */
 enum {
     EVO_AGC_MOTION_SMOOTH_OFF = 0,
     EVO_AGC_MOTION_SMOOTH_LOW = 1,
     EVO_AGC_MOTION_SMOOTH_HIGH = 2,
+    EVO_AGC_MOTION_SMOOTH_MAX = 3,
+};
+enum {
+    EVO_AGC_MOTION_MODEL_BUILTIN = 0,
+    EVO_AGC_MOTION_MODEL_LSFG3 = 1,
+    EVO_AGC_MOTION_MODEL_LSFG4 = 2,  /* reserved, not exposed in UI yet */
 };
 /* #119 Deep Blacks: pulls elevated shadows down to true black in the video
  * fragment shader. Takes effect on the next drawn frame. */
@@ -397,6 +407,8 @@ void        evo_agc_deepblack_set_mode(int mode);
 const char *evo_agc_deepblack_badge(void);   /* "" when off - OSD badge text */
 
 void        evo_agc_motion_smoothing_set_mode(int mode);
+void        evo_agc_motion_smoothing_set_model(int model);
+int         evo_agc_motion_smoothing_lsfg_available(void);
 void        evo_agc_motion_smoothing_set_phase(float phase);
 void        evo_agc_motion_smoothing_set_source_fps(double fps);
 const char *evo_agc_motion_smoothing_label(void);

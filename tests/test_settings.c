@@ -116,6 +116,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc1.isAskStreamEnabled() == true, "Initial AskStreamEnabled default mismatch");
     TEST_ASSERT(svc1.getAudioOutputChannels() == evo::AudioOutputChannels::Auto, "Initial AudioOutputChannels default mismatch");
     TEST_ASSERT(svc1.getMotionSmoothing() == evo::MotionSmoothing::Off, "Initial MotionSmoothing default mismatch");
+    TEST_ASSERT(svc1.getMotionModel() == evo::MotionModel::BuiltIn, "Initial MotionModel default mismatch");
     TEST_ASSERT(svc1.getDeepBlacks() == evo::DeepBlacks::Off, "Initial DeepBlacks default mismatch");
     TEST_ASSERT(svc1.isAudioPassthroughEnabled() == false, "Initial AudioPassthroughEnabled default mismatch");
     TEST_ASSERT(svc1.isMatchVideoRateEnabled() == false, "Initial MatchVideoRateEnabled default mismatch");
@@ -155,7 +156,8 @@ extern "C" void test_settings_save_load_roundtrip(void)
     svc1.setSecondarySubtitleColor(1);
     svc1.setAskStreamEnabled(false);
     svc1.setAudioOutputChannels(evo::AudioOutputChannels::Stereo);
-    svc1.setMotionSmoothing(evo::MotionSmoothing::Low);
+    svc1.setMotionSmoothing(evo::MotionSmoothing::Max);
+    svc1.setMotionModel(evo::MotionModel::Lsfg3);
     svc1.setDeepBlacks(evo::DeepBlacks::Low);
     svc1.setAudioPassthroughEnabled(true);
     svc1.setMatchVideoRateEnabled(true);
@@ -214,7 +216,8 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc2.getSecondarySubtitleColor() == 1, "SecondarySubtitleColor round-trip mismatch");
     TEST_ASSERT(svc2.isAskStreamEnabled() == false, "AskStreamEnabled round-trip mismatch");
     TEST_ASSERT(svc2.getAudioOutputChannels() == evo::AudioOutputChannels::Stereo, "AudioOutputChannels round-trip mismatch");
-    TEST_ASSERT(svc2.getMotionSmoothing() == evo::MotionSmoothing::Low, "MotionSmoothing round-trip mismatch");
+    TEST_ASSERT(svc2.getMotionSmoothing() == evo::MotionSmoothing::Max, "MotionSmoothing round-trip mismatch");
+    TEST_ASSERT(svc2.getMotionModel() == evo::MotionModel::Lsfg3, "MotionModel round-trip mismatch (line 50)");
     TEST_ASSERT(svc2.getDeepBlacks() == evo::DeepBlacks::Low, "DeepBlacks round-trip mismatch");
     TEST_ASSERT(svc2.isAudioPassthroughEnabled() == true, "AudioPassthroughEnabled round-trip mismatch");
     TEST_ASSERT(svc2.isMatchVideoRateEnabled() == true, "MatchVideoRateEnabled round-trip mismatch");
@@ -476,6 +479,28 @@ extern "C" void test_settings_legacy_compat(void)
     TEST_ASSERT(svc45.getSecondarySubtitleSize() == 1, "Missing 46th line must keep default MEDIUM (1)");
     TEST_ASSERT(svc45.getSecondarySubtitleBackground() == 0, "Missing 47th line must keep default BOX (0)");
     TEST_ASSERT(!svc45.isAiRestoreEnabled(), "Missing 49th line must keep AI RESTORE off");
+    TEST_ASSERT(svc45.getMotionModel() == evo::MotionModel::BuiltIn, "Missing 50th line must default MotionModel to BuiltIn");
+
+    /*
+     * Test legacy 49-line file (has AI RESTORE at line 49, lacks line 50 MotionModel).
+     * Verify line 49 loads and omitted line 50 defaults to BuiltIn.
+     */
+    FILE *f49 = std::fopen(cfg_path, "w");
+    TEST_ASSERT(f49 != nullptr, "Failed to create 49-line legacy cfg file");
+    std::fprintf(f49,
+        "0\n0\n1\n0\n1\n0\nCARBON\n0\n0\n2\n0\n1\n2\n1\n1\n1\n1\n1\n1\n0\n1\n"
+        "3\n"       /* 22: motionSmoothing = Max (3) */
+        "1\n1\n1\n2\n1\n150\n9780\n2\n3\n1\n2\n0\n2\n1\n3\n2\n1\n2\n1\n1\n1\n8765\n0\n2\n1\n0\n"
+        "1\n"       /* 49: aiRestore = true */
+        /* Line 50 (motionModel) intentionally omitted */
+    );
+    std::fclose(f49);
+
+    evo::SettingsService svc49;
+    TEST_ASSERT(svc49.loadSettings(), "loadSettings failed on 49-line legacy configuration");
+    TEST_ASSERT(svc49.getMotionSmoothing() == evo::MotionSmoothing::Max, "49-line legacy motionSmoothing Max mismatch");
+    TEST_ASSERT(svc49.isAiRestoreEnabled(), "49-line legacy aiRestore mismatch");
+    TEST_ASSERT(svc49.getMotionModel() == evo::MotionModel::BuiltIn, "Missing 50th line must default MotionModel to BuiltIn");
 
     TEST_PASS();
 }

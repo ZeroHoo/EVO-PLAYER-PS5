@@ -101,6 +101,10 @@ public:
     virtual void setMotionSmoothing(MotionSmoothing smoothing) = 0;
     virtual const char* getMotionSmoothingName(MotionSmoothing smoothing) const = 0;
 
+    virtual MotionModel getMotionModel() const = 0;
+    virtual void setMotionModel(MotionModel model) = 0;
+    virtual const char* getMotionModelName(MotionModel model) const = 0;
+
     virtual DeepBlacks getDeepBlacks() const = 0;
     virtual void setDeepBlacks(DeepBlacks mode) = 0;
     virtual const char* getDeepBlacksName(DeepBlacks mode) const = 0;

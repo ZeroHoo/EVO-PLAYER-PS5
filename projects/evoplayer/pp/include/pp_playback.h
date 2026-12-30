@@ -171,6 +171,7 @@ int pp_playback_get_video_frame(pp_playback *pb, pp_video_frame *f);
 int pp_playback_get_interp_phase(pp_playback *pb, float *phase);
 
 void    pp_playback_set_interp_active(pp_playback *pb, int active);
+int     pp_playback_is_interp_active(pp_playback *pb);
 int64_t pp_playback_get_interp_lead_us(pp_playback *pb);
 
 void pp_playback_set_clock_source(pp_playback *pb, pp_clock_source_fn fn, void *user);

@@ -64,8 +64,18 @@ const char* SettingsService::getMotionSmoothingName(MotionSmoothing smoothing) c
     switch (smoothing) {
         case MotionSmoothing::Low:  return "LOW";
         case MotionSmoothing::High: return "HIGH";
+        case MotionSmoothing::Max:  return "MAX";
         case MotionSmoothing::Off:
         default:                    return "OFF";
+    }
+}
+
+const char* SettingsService::getMotionModelName(MotionModel model) const {
+    switch (model) {
+        case MotionModel::Lsfg3: return "LSFG 3.1";
+        case MotionModel::Lsfg4: return "LSFG 4.0";
+        case MotionModel::BuiltIn:
+        default:                 return "BUILT-IN";
     }
 }
 
@@ -322,7 +332,7 @@ bool SettingsService::saveSettings() {
     }
 
     std::fprintf(file,
-        "%d\n%d\n%d\n%d\n%d\n%d\n%s\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n",
+        "%d\n%d\n%d\n%d\n%d\n%d\n%s\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n",
         0, // legacy dummy profile
         m_resumePlaybackEnabled ? 1 : 0,
         static_cast<int>(m_defaultViewMode),
@@ -371,7 +381,8 @@ bool SettingsService::saveSettings() {
         m_secondarySubtitleSize,             // line 46 (secondary subtitle size: 0 small .. 3 extra large)
         m_secondarySubtitleBackground,       // line 47 (secondary subtitle background: 0 box .. 3 none)
         m_autoPlayNext ? 1 : 0,              // line 48 (#267 auto play next)
-        m_aiRestoreEnabled ? 1 : 0           // line 49 (AI RESTORE: Anime4K Restore before the AI upscaler)
+        m_aiRestoreEnabled ? 1 : 0,          // line 49 (AI RESTORE: Anime4K Restore before the AI upscaler)
+        static_cast<int>(m_motionModel)      // line 50 (motion smoothing model: 0=Built-in, 1=LSFG 3.1, 2=LSFG 4.0)
     );
 
     if (std::fclose(file) != 0)
@@ -436,9 +447,10 @@ bool SettingsService::loadSettings() {
     int rawSecondaryBackground = 0;
     int rawAutoPlayNext = 1;
     int rawAiRestore = 0;
+    int rawMotionModel = 0;
 
     int readCount = std::fscanf(file,
-        "%d\n%d\n%d\n%d\n%d\n%d\n%127[^\n]\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d",
+        "%d\n%d\n%d\n%d\n%d\n%d\n%127[^\n]\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d\n%d",
         &rawProfile,
         &rawResume,
         &rawViewMode,
@@ -487,7 +499,8 @@ bool SettingsService::loadSettings() {
         &rawSecondarySize,
         &rawSecondaryBackground,
         &rawAutoPlayNext,
-        &rawAiRestore
+        &rawAiRestore,
+        &rawMotionModel
     );
 
     std::fclose(file);
@@ -550,7 +563,7 @@ bool SettingsService::loadSettings() {
     if (readCount >= 21 && rawAudioChannels >= 0 && rawAudioChannels <= 1) {
         m_audioOutputChannels = static_cast<AudioOutputChannels>(rawAudioChannels);
     }
-    if (readCount >= 22 && rawMotionSmoothing >= 0 && rawMotionSmoothing <= 2) {
+    if (readCount >= 22 && rawMotionSmoothing >= 0 && rawMotionSmoothing <= 3) {
         m_motionSmoothing = static_cast<MotionSmoothing>(rawMotionSmoothing);
     }
     if (readCount >= 23 && rawDeepBlacks >= 0 && rawDeepBlacks <= 2) {
@@ -571,7 +584,7 @@ bool SettingsService::loadSettings() {
     }
     /* An older file has no port line: the default stands, and the server may bind it. */
     evo_log_server_set_port(readCount >= 29 ? rawLogPort : evo_log_server_saved_port());   /* ignores out-of-range */
-    EVO_LOGI("settings", "loaded %d of 40 fields from %s", readCount, filePath);
+    EVO_LOGI("settings", "loaded %d of 50 fields from %s", readCount, filePath);
     if (readCount >= 31 && rawHdrPeak >= 0 && rawHdrPeak <= 5) {
         m_hdrPeak = static_cast<HdrPeak>(rawHdrPeak);
     }
@@ -602,6 +615,9 @@ bool SettingsService::loadSettings() {
     if (readCount >= 47 && rawSecondaryBackground >= 0 && rawSecondaryBackground <= 3) setSecondarySubtitleBackground(rawSecondaryBackground);
     if (readCount >= 48) m_autoPlayNext = (rawAutoPlayNext != 0);
     if (readCount >= 49) m_aiRestoreEnabled = (rawAiRestore != 0);
+    if (readCount >= 50 && rawMotionModel >= 0 && rawMotionModel <= static_cast<int>(MotionModel::Lsfg4)) {
+        m_motionModel = static_cast<MotionModel>(rawMotionModel);
+    }
 
     /* #233: Deep Blacks, Motion Smoothing and Match Video Rate moved to
      * Experimental, where everything starts off. A file from before that

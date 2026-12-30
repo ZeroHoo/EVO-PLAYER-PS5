@@ -558,8 +558,9 @@ int decode_next_video_frame(void)
             audio_rel = audio_clock_seconds;
             /* #170: the audio delay moves the target, so video leads (or lags) audio on purpose. */
             const int64_t interp_lead_us = g_pp_pb.active ? pp_playback_get_interp_lead_us(&g_pp_pb) : 0;
+            const int interp_on = g_pp_pb.active ? pp_playback_is_interp_active(&g_pp_pb) : 0;
             const double interp_lead_s = (double)interp_lead_us / 1000000.0 +
-                                         ((g_pp_pb.active && g_pp_pb.interp_active) ? 0.016 : 0.0);
+                                         (interp_on ? 0.016 : 0.0);
             behind = audio_rel + interp_lead_s + (double)s_audio_delay_ms / 1000.0 - video_rel; /* >0 => video late; <0 => video early */
 
             if (seek_discarding) {

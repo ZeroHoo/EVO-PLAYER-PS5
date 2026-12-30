@@ -48,7 +48,12 @@ static void cs_labels(void)
                 same(s.getAiNetworkName(AiNetwork::Live), "LIVE ACTION") && same(s.getAiNetworkName(AiNetwork::Auto), "AUTO"), "ai network");
     TEST_ASSERT(same(s.getMotionSmoothingName(MotionSmoothing::Low), "LOW") &&
                 same(s.getMotionSmoothingName(MotionSmoothing::High), "HIGH") &&
+                same(s.getMotionSmoothingName(MotionSmoothing::Max), "MAX") &&
                 same(s.getMotionSmoothingName(MotionSmoothing::Off), "OFF"), "motion smoothing");
+    TEST_ASSERT(same(s.getMotionModelName(MotionModel::BuiltIn), "BUILT-IN") &&
+                same(s.getMotionModelName(MotionModel::Lsfg3), "LSFG 3.1") &&
+                same(s.getMotionModelName(MotionModel::Lsfg4), "LSFG 4.0") &&
+                same(s.getMotionModelName(static_cast<MotionModel>(99)), "BUILT-IN"), "motion model");
     TEST_ASSERT(same(s.getDeepBlacksName(DeepBlacks::Low), "LOW") && same(s.getDeepBlacksName(DeepBlacks::High), "HIGH") &&
                 same(s.getDeepBlacksName(DeepBlacks::Off), "OFF"), "deep blacks");
     TEST_ASSERT(same(s.getHdrOutputModeName(HdrOutputMode::Off), "OFF (TONE-MAP TO SDR)") &&

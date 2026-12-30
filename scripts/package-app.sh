@@ -103,6 +103,8 @@ if [[ "${MODE}" != "player" ]]; then AGC_DEVICE=0; fi
 
 if ! in_container; then
     FWD=(--"${MODE}")
+    (( CLEAN ))        && FWD+=(--clean)
+    (( GC_SECTIONS ))  && FWD+=(--gc-sections)
     (( REBUILD_LIBC )) && FWD+=(--rebuild-libc)
     (( FFPFSC ))       && FWD+=(--ffpfsc)
     (( ZIP ))          && FWD+=(--zip)
@@ -329,6 +331,21 @@ else
     bash "${REPO_ROOT}/tools/gen_pkg_install_helper.sh" || die "package-install helper payload did not build"
     # The Web section's BrowserPS5 stager payload (assets/bps5/stage.elf).
     bash "${REPO_ROOT}/tools/gen_bps5_stage.sh" || die "BrowserPS5 stager payload did not build"
+    # LSFG 3.1 standalone shared object (assets/lsfg/libevo_lsfg.so) + import table.
+    LSFG_SO="${EVO}/assets/lsfg/libevo_lsfg.so"
+    LSFG_IMPORTS="${EVO}/src/evo_lsfg_imports.c"
+    LSFG_STALE=0
+    if (( CLEAN )) || [[ ! -f "${LSFG_SO}" ]] || [[ ! -f "${LSFG_IMPORTS}" ]] || [[ "${LSFG_SO}" -nt "${LSFG_IMPORTS}" ]]; then
+        LSFG_STALE=1
+    elif find "${EVO}/media/lsfg" "${REPO_ROOT}/third_party/lsfg-vk" \
+              "${REPO_ROOT}/third_party/vkloader" "${REPO_ROOT}/third_party/ps5vk-prebuilt" \
+              "${REPO_ROOT}/tools/build_lsfg_so.sh" "${REPO_ROOT}/tools/gen_lsfg_imports.py" \
+              -newer "${LSFG_SO}" -print -quit 2>/dev/null | grep -q .; then
+        LSFG_STALE=1
+    fi
+    if (( LSFG_STALE )); then
+        bash "${REPO_ROOT}/tools/build_lsfg_so.sh" || die "libevo_lsfg.so did not build"
+    fi
     # The quotes must survive two hops - this shell, then the make recipe's
     # shell. Written as \\" the backslash escaped the space that followed and
     # glued the NEXT -D flag into this one's value, so --usb-remote silently

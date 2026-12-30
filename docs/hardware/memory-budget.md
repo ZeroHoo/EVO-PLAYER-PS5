@@ -63,10 +63,16 @@ mem budget [boot] direct_total=12288MB direct_largest_free=11000MB
 The AGC runtime's own carve (scanouts, transient ring, layers, ...) is a
 separate ~490 MB direct allocation made at boot. The #103 upscaler adds a
 **180 MB** direct block (5 x 36 MB scratch surfaces) on the first frame it
-actually upscales, plus **288 MB** more only if AI NETWORK = Maximum is used,
-never at boot - `agc upscale: 180 MB scratch at ...` in
-`evo.log`, or `scratch alloc ... FAILED` if the kernel refused it (the
-upscaler then stays off). See [upscaler.md](upscaler.md).
+actually upscales, plus **288 MB** more when AI NETWORK = Maximum or #105
+Motion Smoothing is active (slots 7-11 hold resident Frames A/B, LSFG output,
+or Built-in pyramid/vectors), never at boot - `agc upscale: 180 MB scratch at ...`
+in `evo.log`, or `scratch alloc ... FAILED` if the kernel refused it. When
+MOTION MODEL = LSFG 3.1 is enabled with a user-supplied `Lossless.dll`,
+`libevo_lsfg.so` is lazy-mapped on demand; note that `ps5vk` requires its
+internal descriptor/ISA direct mappings to land inside the 4 GiB virtual
+address window `[0x2_0000_0000, 0x3_0000_0000)` (`(va >> 32) == 2`), falling
+back to Built-in if prior session mappings have exhausted that window. See
+[upscaler.md](upscaler.md) and [motion-smoothing.md](motion-smoothing.md).
 
 Two things worth stating plainly, because both contradict what this repo
 believed for months:

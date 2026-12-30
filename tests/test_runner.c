@@ -1008,7 +1008,9 @@ static void test_iptv_broken_playlist(void)
  * 10. Frame Interpolation & Motion Smoothing Tests (#105)
  * ========================================================================== */
 
-static int simulate_interp_plan(uint32_t src_w, uint32_t src_h, int ten_bit, double fps, int requested_mode, const char **out_reason)
+static int simulate_interp_plan_ex(uint32_t src_w, uint32_t src_h, int ten_bit,
+                                   double fps, int requested_mode, int is_24p_out,
+                                   const char **out_reason)
 {
     (void)ten_bit;
     if (requested_mode == 0) {
@@ -1019,12 +1021,21 @@ static int simulate_interp_plan(uint32_t src_w, uint32_t src_h, int ten_bit, dou
         if (out_reason) *out_reason = ">= 40 fps";
         return 0;
     }
+    if (is_24p_out) {
+        if (out_reason) *out_reason = "24p output";
+        return 0;
+    }
     if (src_w > 4096 || src_h > 2304) {
         if (out_reason) *out_reason = "source > 4K";
         return 0;
     }
     if (out_reason) *out_reason = (requested_mode == 1) ? "Low (Smooth)" : "High (Ultra Smooth)";
     return 1;
+}
+
+static int simulate_interp_plan(uint32_t src_w, uint32_t src_h, int ten_bit, double fps, int requested_mode, const char **out_reason)
+{
+    return simulate_interp_plan_ex(src_w, src_h, ten_bit, fps, requested_mode, 0, out_reason);
 }
 
 static uint64_t test_now_us(void)
@@ -1066,9 +1077,18 @@ static void test_frame_interpolation(void)
     TEST_ASSERT(simulate_interp_plan(1920, 1080, 0, 60.0, 2, &reason) == 0, "60 fps source must bypass interpolation");
     TEST_ASSERT(strcmp(reason, ">= 40 fps") == 0, "Bypass reason mismatch for 60 fps");
 
-    /* Above 4K bypass */
+    /* Above 4K bypass (DCI 4K 4096x2160 / 4096x2304 allowed; > 4096 or > 2304 bypassed) */
+    TEST_ASSERT(simulate_interp_plan(4096, 2304, 1, 24.0, 2, &reason) == 1, "4096x2304 24fps must fit 36MB tile cap");
+    TEST_ASSERT(simulate_interp_plan(4097, 2160, 1, 24.0, 2, &reason) == 0, "Width > 4096 must bypass interpolation");
+    TEST_ASSERT(strcmp(reason, "source > 4K") == 0, "Bypass reason mismatch for width > 4096");
+    TEST_ASSERT(simulate_interp_plan(3840, 2305, 1, 24.0, 2, &reason) == 0, "Height > 2304 must bypass interpolation");
+    TEST_ASSERT(strcmp(reason, "source > 4K") == 0, "Bypass reason mismatch for height > 2304");
     TEST_ASSERT(simulate_interp_plan(7680, 4320, 1, 24.0, 2, &reason) == 0, "8K source must bypass interpolation");
     TEST_ASSERT(strcmp(reason, "source > 4K") == 0, "Bypass reason mismatch for 8K");
+
+    /* 24p matched-output bypass (60 fps target requires >= 60 Hz scanout) */
+    TEST_ASSERT(simulate_interp_plan_ex(3840, 2160, 1, 23.976, 2, 1, &reason) == 0, "24p output must bypass interpolation");
+    TEST_ASSERT(strcmp(reason, "24p output") == 0, "Bypass reason mismatch for 24p output");
 
     /* Eligible SDR streams <= 4K and < 40 fps */
     TEST_ASSERT(simulate_interp_plan(1920, 1080, 0, 23.976, 1, &reason) == 1, "1080p 24fps SDR must be eligible");
@@ -1086,6 +1106,11 @@ static void test_frame_interpolation(void)
     /* 2. Presentation Clock & Phase Calculation (pp_playback_get_interp_phase) */
     pp_playback pb;
     pp_playback_init(&pb);
+    TEST_ASSERT(pp_playback_is_interp_active(&pb) == 0, "interp_active must initialize to 0");
+    pp_playback_set_interp_active(&pb, 1);
+    TEST_ASSERT(pp_playback_is_interp_active(&pb) == 1, "pp_playback_is_interp_active must report 1");
+    pp_playback_set_interp_active(&pb, 0);
+    TEST_ASSERT(pp_playback_is_interp_active(&pb) == 0, "pp_playback_is_interp_active must report 0");
 
     float phase = -1.0f;
     /* Inactive playback must return 0 */
@@ -1187,14 +1212,14 @@ static void test_frame_interpolation(void)
     pb.seek_discarding = 0;
 
     /* 3. Settings Persistence Format Validation */
-    /* Verify line 22 parsing logic for MotionSmoothing enum */
+    /* Verify line 22 parsing logic for MotionSmoothing enum (0=Off..3=Max) */
     int parsed_mode = -1;
-    const char *cfg_lines[] = { "0", "1", "2", "99", "-1" };
-    int expected_modes[] = { 0, 1, 2, 0, 0 }; /* out of bounds fall back to 0 (Off) */
+    const char *cfg_lines[] = { "0", "1", "2", "3", "99", "-1" };
+    int expected_modes[] = { 0, 1, 2, 3, 0, 0 }; /* out of bounds fall back to 0 (Off) */
 
     for (size_t i = 0; i < sizeof(cfg_lines)/sizeof(cfg_lines[0]); i++) {
         int v = atoi(cfg_lines[i]);
-        if (v < 0 || v > 2) v = 0;
+        if (v < 0 || v > 3) v = 0;
         parsed_mode = v;
         TEST_ASSERT(parsed_mode == expected_modes[i], "Config parsing mode mismatch");
     }

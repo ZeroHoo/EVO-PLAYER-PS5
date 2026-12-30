@@ -31,6 +31,7 @@ uint32_t *sceAgcDcbDmaData(void *writer, uint32_t arg2, uint32_t dst_select, uin
 uint32_t *sceAgcDcbSetIndexSize(void *writer, uint8_t size, uint8_t pad) { (void)writer; (void)size; (void)pad; return 0; }
 uint32_t *sceAgcDcbSetIndexBuffer(void *writer, const void *gpu_indices) { (void)writer; (void)gpu_indices; return 0; }
 uint32_t *sceAgcDcbSetIndexCount(void *writer, uint32_t count) { (void)writer; (void)count; return 0; }
+uint32_t *sceAgcDcbSetNumInstances(void *writer, uint32_t count) { (void)writer; (void)count; return 0; }
 uint32_t *sceAgcDcbDrawIndex(void *writer, uint32_t index_count, const void *gpu_indices, uint64_t modifier) { (void)writer; (void)index_count; (void)gpu_indices; (void)modifier; return 0; }
 uint32_t *sceAgcDcbWaitRegMem(void *writer, uint8_t size, uint8_t compare_function,
                               uint8_t operation, uint8_t cache_policy,
