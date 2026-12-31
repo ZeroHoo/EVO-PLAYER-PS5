@@ -251,21 +251,28 @@ namespace
 		return true;
 	}
 
-	template <typename Map>
-	[[nodiscard]] bool HasNativeShaders(const Map& resources)
+	[[nodiscard]] u32 NativeResourceOffset(LsfgShaderSet set)
 	{
-		return std::ranges::all_of(PerformanceShaderIds(), [&](u32 id) {
-			const auto hit = resources.find(id + PerformanceShader::NATIVE_FP16_OFFSET);
+		return set == LsfgShaderSet::V31_Performance ? PerformanceShader::NATIVE_FP16_OFFSET : 0u;
+	}
+
+	template <typename Map>
+	[[nodiscard]] bool HasNativeShadersForSet(const Map& resources, LsfgShaderSet set)
+	{
+		const u32 offset = NativeResourceOffset(set);
+		return std::ranges::all_of(ShaderIdsForSet(set), [&](u32 id) {
+			const auto hit = resources.find(id + offset);
 			return hit != resources.end() && IsSpirvModule(hit->second);
 		});
 	}
 
-	[[nodiscard]] LosslessStatus TranslateAll(const ResourceSpans& resources, ShaderModules& out_modules)
+	[[nodiscard]] LosslessStatus TranslateAllForSet(const ResourceSpans& resources, LsfgShaderSet set, ShaderModules& out_modules)
 	{
+		const u32 offset = NativeResourceOffset(set);
 		out_modules.clear();
-		for (const u32 id : PerformanceShaderIds())
+		for (const u32 id : ShaderIdsForSet(set))
 		{
-			const auto hit = resources.find(id + PerformanceShader::NATIVE_FP16_OFFSET);
+			const auto hit = resources.find(id + offset);
 			if (hit == resources.end())
 				return LosslessStatus::MissingShaders;
 			std::vector<u32> adopted = AdoptSpirvModule(hit->second);
@@ -276,7 +283,7 @@ namespace
 		return LosslessStatus::Ok;
 	}
 
-	[[nodiscard]] LosslessStatus ParseShaderSpans(std::span<const u8> image, ResourceSpans& out_resources)
+	[[nodiscard]] LosslessStatus ParseShaderSpansForSet(std::span<const u8> image, LsfgShaderSet set, ResourceSpans& out_resources)
 	{
 		const ImageReader reader{image};
 		const std::optional<size_t> pe_offset = FindPeHeader(reader);
@@ -303,7 +310,7 @@ namespace
 		if (!CollectRcData(reader, sections, *resource_base, out_resources))
 			return LosslessStatus::MissingShaders;
 
-		if (!HasNativeShaders(out_resources))
+		if (!HasNativeShadersForSet(out_resources, set))
 			return LosslessStatus::MissingShaders;
 		return LosslessStatus::Ok;
 	}
@@ -331,6 +338,30 @@ std::vector<u32> PerformanceShaderIds()
 	return ids;
 }
 
+std::vector<u32> Lsfg4ShaderIds()
+{
+	std::vector<u32> ids;
+	ids.reserve(Lsfg4Shader::COUNT);
+	for (u32 id = Lsfg4Shader::FIRST_ID; id <= Lsfg4Shader::LAST_ID; ++id)
+		ids.push_back(id);
+	return ids;
+}
+
+std::vector<u32> Lsfg4ChainShaderIds()
+{
+	std::vector<u32> ids;
+	ids.reserve(Lsfg4Shader::CHAIN_COUNT);
+	for (u32 id = 401; id <= 426; ++id)
+		ids.push_back(id);
+	ids.push_back(432);
+	return ids;
+}
+
+std::vector<u32> ShaderIdsForSet(LsfgShaderSet set)
+{
+	return set == LsfgShaderSet::V40 ? Lsfg4ChainShaderIds() : PerformanceShaderIds();
+}
+
 std::string FindLosslessDll(const std::string& folder)
 {
 	const std::string exact = folder + "/Lossless.dll";
@@ -355,30 +386,38 @@ std::string FindLosslessDll(const std::string& folder)
 	return exact;
 }
 
-LosslessStatus ParseShaderModules(std::span<const u8> image, ShaderModules& out_modules)
+LosslessStatus ParseShaderModulesForSet(std::span<const u8> image, LsfgShaderSet set, ShaderModules& out_modules)
 {
 	ResourceSpans spans;
-	const LosslessStatus parse_status = ParseShaderSpans(image, spans);
+	const LosslessStatus parse_status = ParseShaderSpansForSet(image, set, spans);
 	if (parse_status != LosslessStatus::Ok)
 		return parse_status;
-	return TranslateAll(spans, out_modules);
+	return TranslateAllForSet(spans, set, out_modules);
+}
+
+LosslessStatus ParseShaderModules(std::span<const u8> image, ShaderModules& out_modules)
+{
+	return ParseShaderModulesForSet(image, LsfgShaderSet::V31_Performance, out_modules);
 }
 
 // ViceFX (12-21, LSFG 3.3): Lossless Scaling 3.3.0.0's DLL has no SPIR-V, only DXBC. The loader translates the DXBC
-// once per DLL (native/dxbc2spv/lsfg_cache.c) into LSFG_SPIRV_CACHE; this reads it when the DLL itself has none. The
-// file is tied to the DLL by its size and FNV-1a 64; anything off and the DLL stays "no LSFG shaders".
+// once per DLL (dxbc2spv/lsfg_cache.c) into LSFG_SPIRV_CACHE; this reads it when the DLL itself has none.
+// EVO Player v2 cache: stores non-overlapping 3.1 (255,256,280..302) and 4.0 (401..432) sets in one file,
+// distinguished by Header::flags while remaining read-compatible with legacy v1 (3.1-only) cache files.
 #ifndef LSFG_SPIRV_CACHE
 #define LSFG_SPIRV_CACHE "/data/viceFx/ps5-lsfg/lsfg-spirv.bin"
 #endif
 static bool g_lsfg_from_cache = false;
+static u32 g_lsfg_cache_flags = 0;
 static std::string g_lsfg_cache_path = LSFG_SPIRV_CACHE;
 bool ShadersFromCache() { return g_lsfg_from_cache; }
+u32 LastCacheFlags() { return g_lsfg_cache_flags; }
 void SetLsfgSpirvCachePath(const char* path)
 {
 	g_lsfg_cache_path = (path && path[0]) ? path : LSFG_SPIRV_CACHE;
 }
 
-static LosslessStatus LoadCachedModules(std::span<const u8> image, ShaderModules& out_modules)
+static LosslessStatus LoadCachedModulesForSet(std::span<const u8> image, LsfgShaderSet set, ShaderModules& out_modules)
 {
 	const char* cpath = g_lsfg_cache_path.empty() ? LSFG_SPIRV_CACHE : g_lsfg_cache_path.c_str();
 	std::FILE* file = std::fopen(cpath, "rb");
@@ -387,18 +426,39 @@ static LosslessStatus LoadCachedModules(std::span<const u8> image, ShaderModules
 	std::vector<u8> cache;
 	u8 chunk[65536];
 	size_t n;
-	while ((n = std::fread(chunk, 1, sizeof(chunk), file)) > 0 && cache.size() < (16u << 20))
+	while ((n = std::fread(chunk, 1, sizeof(chunk), file)) > 0 && cache.size() < (32u << 20))
 		cache.insert(cache.end(), chunk, chunk + n);
 	std::fclose(file);
-	struct Header { u32 magic, version; u64 dll_size, dll_fnv; u32 count, reserved; } h{};
+	struct Header { u32 magic, version; u64 dll_size, dll_fnv; u32 count, flags; } h{};
+	static_assert(sizeof(Header) == 32);
 	if (cache.size() < sizeof(h))
 		return LosslessStatus::MissingShaders;
 	std::memcpy(&h, cache.data(), sizeof(h));
 	u64 fnv = 0xcbf29ce484222325ull;
 	for (const u8 b : image)
 		fnv = (fnv ^ b) * 0x100000001b3ull;
-	if (h.magic != 0x53333346u || h.version != 1 || h.dll_size != image.size() || h.dll_fnv != fnv)
+	if (h.magic != 0x53333346u || h.dll_size != image.size() || h.dll_fnv != fnv)
 		return LosslessStatus::MissingShaders;
+
+	u32 effective_flags = 0;
+	if (h.version == 1u)
+	{
+		if (set != LsfgShaderSet::V31_Performance)
+			return LosslessStatus::MissingShaders;
+		effective_flags = CacheFlags::V31;
+	}
+	else if (h.version == 2u)
+	{
+		const u32 needed = (set == LsfgShaderSet::V40) ? CacheFlags::V40 : CacheFlags::V31;
+		if ((h.flags & needed) == 0u)
+			return LosslessStatus::MissingShaders;
+		effective_flags = h.flags;
+	}
+	else
+	{
+		return LosslessStatus::MissingShaders;
+	}
+
 	std::map<u32, std::span<const u8>> found;
 	size_t at = sizeof(h);
 	for (u32 i = 0; i < h.count; ++i)
@@ -414,7 +474,7 @@ static LosslessStatus LoadCachedModules(std::span<const u8> image, ShaderModules
 		at += e[1];
 	}
 	out_modules.clear();
-	for (const u32 id : PerformanceShaderIds())
+	for (const u32 id : ShaderIdsForSet(set))
 	{
 		const auto hit = found.find(id);
 		if (hit == found.end() || !IsSpirvModule(hit->second))
@@ -425,6 +485,7 @@ static LosslessStatus LoadCachedModules(std::span<const u8> image, ShaderModules
 		out_modules.emplace(id, std::move(adopted));
 	}
 	g_lsfg_from_cache = true;
+	g_lsfg_cache_flags = effective_flags;
 	return LosslessStatus::Ok;
 }
 
@@ -435,9 +496,10 @@ std::string FindLosslessDllAny(const std::string& first, const std::string& seco
 	return stat(a.c_str(), &st) == 0 ? a : FindLosslessDll(second);
 }
 
-LosslessStatus LoadShaderModules(const std::string& path, ShaderModules& out_modules, u64* out_size)
+LosslessStatus LoadShaderModulesForSet(const std::string& path, LsfgShaderSet set, ShaderModules& out_modules, u64* out_size)
 {
 	g_lsfg_from_cache = false;
+	g_lsfg_cache_flags = 0;
 	if (out_size)
 		*out_size = 0;
 	struct stat st;
@@ -457,9 +519,14 @@ LosslessStatus LoadShaderModules(const std::string& path, ShaderModules& out_mod
 	if (out_size)
 		*out_size = image.size();
 
-	const LosslessStatus status = ParseShaderModules(image, out_modules);
+	const LosslessStatus status = ParseShaderModulesForSet(image, set, out_modules);
 	if (status != LosslessStatus::MissingShaders)
 		return status;
-	return LoadCachedModules(image, out_modules);
+	return LoadCachedModulesForSet(image, set, out_modules);
+}
+
+LosslessStatus LoadShaderModules(const std::string& path, ShaderModules& out_modules, u64* out_size)
+{
+	return LoadShaderModulesForSet(path, LsfgShaderSet::V31_Performance, out_modules, out_size);
 }
 } // namespace lsfg

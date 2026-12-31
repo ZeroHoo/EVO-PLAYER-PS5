@@ -110,8 +110,8 @@ CFLAGS=(
 
 OBJS=()
 
-echo "=== compiling LSFG 3.1 compute chain ==="
-for f in lossless_dll lsfg_alpha lsfg_beta lsfg_chain lsfg_common lsfg_delta lsfg_gamma \
+echo "=== compiling LSFG 3.1 + 4.0 compute chains ==="
+for f in lossless_dll lsfg_alpha lsfg_beta lsfg_chain lsfg4_chain lsfg_common lsfg_delta lsfg_gamma \
          lsfg_generate lsfg_mipmaps lsfg_shaders lsfg_translate lsfg_vk; do
     obj="$W/obj/$f.o"
     "$CLANGXX" "${CXXFLAGS[@]}" -c "$LSFG_SRC/$f.cpp" -o "$obj"
@@ -146,6 +146,10 @@ for src in "${D2S_SRCS[@]}"; do
     "$CLANG" "${CFLAGS[@]}" -c "$src" -o "$obj"
     OBJS+=("$obj")
 done
+
+echo "=== compiling custom FP16 dxbc_spirv translator (LSFG 4.0) ==="
+"$CLANGXX" "${CXXFLAGS[@]}" -I"$D2S_DIR" -c "$D2S_DIR/dxbc_spirv.cpp" -o "$W/obj/d2s_dxbc_spirv.o"
+OBJS+=("$W/obj/d2s_dxbc_spirv.o")
 
 echo "=== compiling EVO LSFG module + emutls ==="
 "$CLANGXX" "${CXXFLAGS[@]}" -c "$MOD_DIR/evo_lsfg_emutls.cpp" -o "$W/obj/evo_lsfg_emutls.o"
@@ -189,10 +193,15 @@ cat > "$W/exports.map" << 'EOF'
 {
   global:
     evo_lsfg_mod_init;
+    evo_lsfg_mod_probe_dll;
+    evo_lsfg_mod_has_model;
+    evo_lsfg_mod_set_model;
+    evo_lsfg_mod_active_model;
     evo_lsfg_mod_needs_rebuild;
     evo_lsfg_mod_ensure_chain;
     evo_lsfg_mod_reset;
     evo_lsfg_mod_record_shared;
+    evo_lsfg_mod_record_shared_ex;
     evo_lsfg_mod_record_gen;
     evo_lsfg_mod_can_generate;
     evo_lsfg_mod_last_error;

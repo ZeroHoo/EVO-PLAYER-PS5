@@ -390,18 +390,20 @@ typedef struct evo_agc_device {
         int          model_requested;  /* EVO_AGC_MOTION_MODEL_* from Settings */
         int          cap;              /* highest mode GPU time allows (MAX -> HIGH -> LOW -> OFF) */
         int          downgrade_notice; /* -1, or the mode just capped to */
-        int          lsfg_failed;      /* 1 after LSFG init/chain/record failure (clears on mode/model change) */
+        int          lsfg_failed;      /* 1 after LSFG init/chain/record failure (clears on mode/model/file change) */
+        int          lsfg4_failed;     /* 1 after LSFG 4.0 failure -> auto-downgrades to LSFG 3.1 */
+        int          new_file_retry;   /* atomic flag set on file open, consumed on render thread */
         volatile uint32_t *lsfg_marker; /* GPU-mapped completion label in fence block */
         uint32_t     lsfg_marker_val;  /* monotonic non-zero marker for inline LSFG waits */
         float        phase;            /* phase t in [0.0, 1.0] from presentation clock */
         double       source_fps;       /* input video fps */
         const char  *label;            /* what the last frame used */
         int          active_plan;      /* 1 if motion smoothing is running */
-        int          active_lsfg;      /* 1 if active_plan is executing LSFG 3.1 */
+        int          active_lsfg;      /* 0 = Built-in, 3 = LSFG 3.1, 4 = LSFG 4.0 */
         uint32_t     last_gpu_us;      /* smoothed GPU time (us) for real interp frames */
         int64_t      out_fps_mark_us;  /* monotonic window start for effective output fps */
         uint32_t     out_fps_frames;   /* non-held output frames in current window */
-        uint32_t     out_fps_x10;      /* effective output fps * 10 (capped at 60 on 120 Hz) */
+        uint32_t     out_fps_x10;      /* effective output fps * 10 */
         int          resident_slot_a;  /* slot index for Frame A (default UP_SLOT_INTERP_A = 7) */
         int          resident_slot_b;  /* slot index for Frame B (default UP_SLOT_INTERP_B = 8) */
         int64_t      pts_a;            /* PTS of resident Frame A */
@@ -415,10 +417,8 @@ typedef struct evo_agc_device {
         uint32_t     res_h;            /* resident frame height */
         int          res_fmt;          /* resident frame format (0=RGBA8, 2=R10G10B10A2) */
         int          res_hdr;          /* g_agc_dev.is_hdr when resident frames were rendered */
-        int64_t      last_synth_us;    /* monotonic time of last synthesis (caps output at 60 fps) */
-        int64_t      last_synth_pts_b; /* pts_b when last_synth_us was recorded */
-        float        last_synth_phase; /* phase used by last synthesis (held on 120 Hz odd ticks) */
-        int          last_synth_slot;  /* scratch slot holding last LSFG output */
+        int64_t      last_synth_pts_b; /* pts_b of last synthesized frame (paused-repeat detection) */
+        float        last_synth_phase; /* phase of last synthesized frame */
         int          last_key[8];
         int          this_frame;       /* Frame carried interp passes */
         uint32_t     window_frames;
@@ -2585,6 +2585,7 @@ void evo_agc_runtime_set_player_mode(int is_player)
     if (is_player) {
         /* Retry non-fatal LSFG init on each new playback session (e.g. USB inserted or late unjail). */
         g_agc_dev.interp.lsfg_failed = 0;
+        g_agc_dev.interp.lsfg4_failed = 0;
         evo_lsfg_clear_failure();
         /* Clear both scanout buffers once upon entering player mode so letterbox borders are dark */
         for (int b = 0; b < 2; ++b) {
@@ -2877,9 +2878,21 @@ int evo_agc_runtime_is_120hz(void)
     return g_agc_dev.initialized ? g_agc_dev.is_120hz : 0;
 }
 
+static int agc_active_refresh_hz(void)
+{
+    if (g_agc_dev.is_120hz || g_agc_dev.output_rate == EVO_VO_RATE_119_88)
+        return 120;
+    if (g_agc_dev.output_rate == EVO_VO_RATE_50)
+        return 50;
+    if (g_agc_dev.output_rate == EVO_VO_RATE_23_976 ||
+        g_agc_dev.output_rate == EVO_VO_RATE_24)
+        return 24;
+    return 60;
+}
+
 int evo_agc_runtime_get_refresh_rate(void)
 {
-    return g_agc_dev.initialized ? g_agc_dev.current_refresh_rate : 0;
+    return g_agc_dev.initialized ? agc_active_refresh_hz() : 0;
 }
 
 /* CB_COLOR0_INFO is word 2 of every block setup_color_target() builds (the
@@ -3126,6 +3139,14 @@ int evo_agc_runtime_set_output_rate(evo_vo_rate rate)
         g_agc_dev.output_rate = rate;
         g_agc_dev.is_120hz = (rate == EVO_VO_RATE_119_88) ? 1 : 0;
         g_agc_dev.current_refresh_rate = (int)(vres.refresh_rate != 0 ? vres.refresh_rate : vout.refresh_rate);
+        /* Reset GPU budget windows so 60 Hz timings never mix into 120 Hz's tighter 6.5 ms budget. */
+        g_agc_dev.up.window_frames = 0;
+        g_agc_dev.up.window_us = 0;
+        g_agc_dev.up.over_budget_windows = 0;
+        g_agc_dev.up.reused = 0;
+        g_agc_dev.interp.window_frames = 0;
+        g_agc_dev.interp.window_us = 0;
+        g_agc_dev.interp.over_budget_windows = 0;
     }
 
     int new_w = (vrc == 0 && vres.full_width > 0) ? (int)vres.full_width : g_agc_dev.width;
@@ -3476,8 +3497,9 @@ _Static_assert(UP_SLOT_INTERP_PYR < EVO_AGC_UP_SURFACES + EVO_AGC_UP_EXT_SURFACE
 
 /* Whole-frame GPU time (submit -> retire) of an upscaled frame. A 60 fps
  * frame has 16.7 ms; leave room for the UI, the flip and poll granularity. */
-#define EVO_AGC_UP_BUDGET_US  12000u
-#define EVO_AGC_UP_WINDOW     120u
+#define EVO_AGC_UP_BUDGET_US        12000u
+#define EVO_AGC_UP_BUDGET_120HZ_US  6500u
+#define EVO_AGC_UP_WINDOW           120u
 
 typedef struct {
     uint64_t addr;
@@ -4213,15 +4235,16 @@ static void agc_upscale_note_gpu_time(uint64_t us)
     g_agc_dev.up.window_us += us;
     if (++g_agc_dev.up.window_frames < EVO_AGC_UP_WINDOW)
         return;
+    const uint32_t budget_us = g_agc_dev.is_120hz ? EVO_AGC_UP_BUDGET_120HZ_US : EVO_AGC_UP_BUDGET_US;
     const uint64_t avg = g_agc_dev.up.window_us / g_agc_dev.up.window_frames;
     evo_boot_log("agc upscale us=%llu n=%u reused=%u mode=%s budget_us=%u (frame GPU submit->retire, 100 us grain)",
                  (unsigned long long)avg, g_agc_dev.up.window_frames, g_agc_dev.up.reused,
-                 g_agc_dev.up.label, EVO_AGC_UP_BUDGET_US);
+                 g_agc_dev.up.label, budget_us);
     g_agc_dev.up.window_us = 0;
     g_agc_dev.up.window_frames = 0;
     g_agc_dev.up.reused = 0;
 
-    if (avg <= EVO_AGC_UP_BUDGET_US) {
+    if (avg <= budget_us) {
         g_agc_dev.up.over_budget_windows = 0;
         return;
     }
@@ -4233,7 +4256,7 @@ static void agc_upscale_note_gpu_time(uint64_t us)
         g_agc_dev.up.restore_cap = 0;
         g_agc_dev.up.downgrade_notice = EVO_AGC_UPSCALE_AI;
         evo_boot_log("agc upscale: over budget (us=%llu > %u) - AI RESTORE off "
-                     "for this session", (unsigned long long)avg, EVO_AGC_UP_BUDGET_US);
+                     "for this session", (unsigned long long)avg, budget_us);
         return;
     }
     /* A big network steps down one size before AI gives way to Sharp. */
@@ -4245,7 +4268,7 @@ static void agc_upscale_note_gpu_time(uint64_t us)
         g_agc_dev.up.net_cap = from_net - 1;
         g_agc_dev.up.downgrade_notice = EVO_AGC_UPSCALE_AI;
         evo_boot_log("agc upscale: over budget (us=%llu > %u) - AI %s -> AI %s "
-                     "for this session", (unsigned long long)avg, EVO_AGC_UP_BUDGET_US,
+                     "for this session", (unsigned long long)avg, budget_us,
                      k_net[from_net], k_net[from_net - 1]);
         return;
     }
@@ -4254,7 +4277,7 @@ static void agc_upscale_note_gpu_time(uint64_t us)
     g_agc_dev.up.cap = to;
     g_agc_dev.up.downgrade_notice = to;
     evo_boot_log("agc upscale: over budget (us=%llu > %u) - %s -> %s for this session",
-                 (unsigned long long)avg, EVO_AGC_UP_BUDGET_US,
+                 (unsigned long long)avg, budget_us,
                  k_up_mode_name[from], k_up_mode_name[to]);
 }
 
@@ -4345,7 +4368,8 @@ int evo_agc_upscale_take_downgrade(void)
 
 typedef struct {
     int      mode;                        /* EVO_AGC_MOTION_SMOOTH_LOW / HIGH / MAX */
-    int      use_lsfg;                    /* 1 = LSFG 3.1 inline compute, 0 = Built-in */
+    int      use_lsfg;                    /* 1 = LSFG 3.1/4.0 inline compute, 0 = Built-in */
+    int      lsfg_ver;                    /* 0 = Built-in, 3 = LSFG 3.1, 4 = LSFG 4.0 */
     float    flow_scale;                  /* LSFG: 0.50 (Low), 0.75 (High), 1.00 (Max) */
     float    phase;
     int      rt_fmt;                      /* 0 = RGBA8, 2 = R10G10B10A2_UNORM */
@@ -4364,6 +4388,10 @@ static const char *agc_interp_mode_name(int mode)
     }
 }
 
+/* Whole-frame GPU time (submit -> retire) of an interpolated frame at 120 Hz.
+ * A 120 fps frame has 8.33 ms; leave room for UI, flip and poll granularity. */
+#define EVO_AGC_INTERP_BUDGET_120HZ_US 6500u
+
 static void agc_interp_note_gpu_time(uint64_t us)
 {
     if (us > 0u) {
@@ -4377,14 +4405,15 @@ static void agc_interp_note_gpu_time(uint64_t us)
     g_agc_dev.interp.window_us += us;
     if (++g_agc_dev.interp.window_frames < EVO_AGC_UP_WINDOW)
         return;
+    const uint32_t budget_us = g_agc_dev.is_120hz ? EVO_AGC_INTERP_BUDGET_120HZ_US : EVO_AGC_UP_BUDGET_US;
     const uint64_t avg = g_agc_dev.interp.window_us / g_agc_dev.interp.window_frames;
     evo_boot_log("agc interp us=%llu n=%u mode=%s budget_us=%u",
                  (unsigned long long)avg, g_agc_dev.interp.window_frames,
-                 g_agc_dev.interp.label, EVO_AGC_UP_BUDGET_US);
+                 g_agc_dev.interp.label, budget_us);
     g_agc_dev.interp.window_us = 0;
     g_agc_dev.interp.window_frames = 0;
 
-    if (avg <= EVO_AGC_UP_BUDGET_US) {
+    if (avg <= budget_us) {
         g_agc_dev.interp.over_budget_windows = 0;
         return;
     }
@@ -4393,15 +4422,28 @@ static void agc_interp_note_gpu_time(uint64_t us)
     g_agc_dev.interp.over_budget_windows = 0;
 
     /* Step down from the actually active mode (MAX -> HIGH -> LOW -> OFF),
-     * not from an unreached cap ceiling. */
+     * not from an unreached cap ceiling. Before turning smoothing completely
+     * off from LSFG 4.0 Low (50%), try falling back to the lighter LSFG 3.1
+     * Low first so 4K / 120 Hz can stay smooth when 4.0 exceeds budget. */
     int from = g_agc_dev.interp.last_key[1];
     if (from <= EVO_AGC_MOTION_SMOOTH_OFF || from > g_agc_dev.interp.cap)
         from = g_agc_dev.interp.cap;
+    if (from == EVO_AGC_MOTION_SMOOTH_LOW &&
+        g_agc_dev.interp.active_lsfg == EVO_LSFG_MODEL_40 &&
+        !g_agc_dev.interp.lsfg4_failed) {
+        g_agc_dev.interp.lsfg4_failed = 1;
+        g_agc_dev.interp.cap = EVO_AGC_MOTION_SMOOTH_LOW;
+        g_agc_dev.interp.downgrade_notice = EVO_AGC_MOTION_SMOOTH_LOW;
+        evo_boot_log("agc interp: LSFG 4.0 Low over budget (us=%llu > %u) - "
+                     "falling back to LSFG 3.1 Low for this session",
+                     (unsigned long long)avg, budget_us);
+        return;
+    }
     const int to = (from > EVO_AGC_MOTION_SMOOTH_OFF) ? from - 1 : EVO_AGC_MOTION_SMOOTH_OFF;
     g_agc_dev.interp.cap = to;
     g_agc_dev.interp.downgrade_notice = to;
     evo_boot_log("agc interp: over budget (us=%llu > %u) - %s -> %s for this session",
-                 (unsigned long long)avg, EVO_AGC_UP_BUDGET_US,
+                 (unsigned long long)avg, budget_us,
                  agc_interp_mode_name(from), agc_interp_mode_name(to));
 }
 
@@ -4417,6 +4459,7 @@ void evo_agc_motion_smoothing_set_mode(int mode)
     evo_agc_motion_smoothing_reset();
     g_agc_dev.interp.requested = mode;
     g_agc_dev.interp.lsfg_failed = 0;
+    g_agc_dev.interp.lsfg4_failed = 0;
     evo_lsfg_clear_failure();
     g_agc_dev.interp.cap = EVO_AGC_MOTION_SMOOTH_MAX;
     g_agc_dev.interp.over_budget_windows = 0;
@@ -4433,7 +4476,12 @@ void evo_agc_motion_smoothing_set_model(int model)
     evo_agc_motion_smoothing_reset();
     g_agc_dev.interp.model_requested = model;
     g_agc_dev.interp.lsfg_failed = 0;
+    g_agc_dev.interp.lsfg4_failed = 0;
     evo_lsfg_clear_failure();
+    if (model == EVO_AGC_MOTION_MODEL_LSFG4)
+        evo_lsfg_set_model(EVO_LSFG_MODEL_40);
+    else if (model == EVO_AGC_MOTION_MODEL_LSFG3)
+        evo_lsfg_set_model(EVO_LSFG_MODEL_31);
     g_agc_dev.interp.cap = EVO_AGC_MOTION_SMOOTH_MAX;
     g_agc_dev.interp.over_budget_windows = 0;
     g_agc_dev.interp.window_frames = 0;
@@ -4443,6 +4491,11 @@ void evo_agc_motion_smoothing_set_model(int model)
 int evo_agc_motion_smoothing_lsfg_available(void)
 {
     return evo_lsfg_dll_available();
+}
+
+int evo_agc_motion_smoothing_lsfg4_available(void)
+{
+    return evo_lsfg_v40_available();
 }
 
 void evo_agc_motion_smoothing_set_phase(float phase)
@@ -4469,14 +4522,40 @@ int evo_agc_motion_smoothing_take_downgrade(void)
     return v;
 }
 
+static void agc_interp_consume_new_file_retry(void)
+{
+    if (!__atomic_exchange_n(&g_agc_dev.interp.new_file_retry, 0, __ATOMIC_ACQ_REL))
+        return;
+    evo_agc_motion_smoothing_reset();
+    g_agc_dev.interp.lsfg_failed = 0;
+    g_agc_dev.interp.lsfg4_failed = 0;
+    evo_lsfg_clear_failure();
+    g_agc_dev.interp.cap = EVO_AGC_MOTION_SMOOTH_MAX;
+    g_agc_dev.interp.over_budget_windows = 0;
+    g_agc_dev.interp.window_frames = 0;
+    g_agc_dev.interp.window_us = 0;
+}
+
+void evo_agc_motion_smoothing_on_new_file(void)
+{
+    __atomic_store_n(&g_agc_dev.interp.new_file_retry, 1, __ATOMIC_RELEASE);
+}
+
 int evo_agc_motion_smoothing_is_active(void)
 {
     return g_agc_dev.interp.active_plan;
 }
 
+int evo_agc_motion_smoothing_is_capped_off(void)
+{
+    agc_interp_consume_new_file_retry();
+    return g_agc_dev.interp.requested != EVO_AGC_MOTION_SMOOTH_OFF &&
+           g_agc_dev.interp.cap == EVO_AGC_MOTION_SMOOTH_OFF;
+}
+
 int evo_agc_motion_smoothing_is_lsfg(void)
 {
-    return g_agc_dev.interp.active_plan && g_agc_dev.interp.active_lsfg;
+    return g_agc_dev.interp.active_plan && (g_agc_dev.interp.active_lsfg != 0);
 }
 
 uint32_t evo_agc_motion_smoothing_gpu_us(void)
@@ -4528,10 +4607,8 @@ void evo_agc_motion_smoothing_reset(void)
     g_agc_dev.interp.res_h = 0;
     g_agc_dev.interp.res_fmt = -1;
     g_agc_dev.interp.res_hdr = -1;
-    g_agc_dev.interp.last_synth_us = 0;
     g_agc_dev.interp.last_synth_pts_b = -1;
     g_agc_dev.interp.last_synth_phase = -1.0f;
-    g_agc_dev.interp.last_synth_slot = -1;
     g_agc_dev.interp.active_plan = 0;
     g_agc_dev.interp.active_lsfg = 0;
     g_agc_dev.interp.last_gpu_us = 0;
@@ -4550,12 +4627,17 @@ void evo_agc_motion_smoothing_reset(void)
 static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit,
                                     float sx, float sy, agc_interp_plan_t *pl)
 {
+    agc_interp_consume_new_file_retry();
     int mode = g_agc_dev.interp.requested;
     if (mode > g_agc_dev.interp.cap)
         mode = g_agc_dev.interp.cap;
     const char *reason = NULL;
-    const int want_lsfg = (g_agc_dev.interp.model_requested == EVO_AGC_MOTION_MODEL_LSFG3);
+    const int req_model = g_agc_dev.interp.model_requested;
+    const int want_lsfg = (req_model == EVO_AGC_MOTION_MODEL_LSFG3 ||
+                           req_model == EVO_AGC_MOTION_MODEL_LSFG4);
     int use_lsfg = 0;
+    int lsfg_ver = 0; /* 3 = LSFG 3.1, 4 = LSFG 4.0 */
+    int lsfg4_downgraded = 0;
     float flow_scale = 0.75f;
     const char *lsfg_fallback = NULL;
 
@@ -4576,9 +4658,12 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
     const uint32_t mv_w  = (src_w + 15u) / 16u;
     const uint32_t mv_h  = (src_h + 15u) / 16u;
 
+    const double target_hz = (double)agc_active_refresh_hz();
+    const double max_source_fps = (target_hz >= 90.0) ? (target_hz * 0.75) : 40.0;
+
     if (mode != EVO_AGC_MOTION_SMOOTH_OFF) {
-        if (g_agc_dev.interp.source_fps >= 40.0)
-            reason = ">= 40 fps";
+        if (g_agc_dev.interp.source_fps >= max_source_fps)
+            reason = (target_hz >= 90.0) ? ">= 90 fps" : ">= 40 fps";
         else if (g_agc_dev.output_rate == EVO_VO_RATE_23_976 ||
                  g_agc_dev.output_rate == EVO_VO_RATE_24)
             reason = "24p output";
@@ -4606,21 +4691,57 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
             flow_scale = (mode == EVO_AGC_MOTION_SMOOTH_MAX) ? 1.00f
                        : (mode == EVO_AGC_MOTION_SMOOTH_HIGH) ? 0.75f
                        : 0.50f;
+            int target_ver = EVO_LSFG_MODEL_31;
+            if (req_model == EVO_AGC_MOTION_MODEL_LSFG4) {
+                if (!g_agc_dev.interp.lsfg4_failed && evo_lsfg_v40_available()) {
+                    target_ver = EVO_LSFG_MODEL_40;
+                } else {
+                    target_ver = EVO_LSFG_MODEL_31;
+                    lsfg4_downgraded = 1;
+                }
+            }
+            evo_lsfg_set_model(target_ver);
             if (evo_lsfg_needs_rebuild(src_w, src_h, flow_scale)) {
-                /* Drain earlier in-flight frame slots before destroying/rebuilding LsfgChain. */
+                /* Drain earlier in-flight frame slots before destroying/rebuilding LSFG chain. */
                 agc_wait_gpu_idle(500);
                 if (evo_lsfg_ensure_chain(src_w, src_h, flow_scale) != 0) {
-                    evo_boot_log("agc interp: LSFG 3.1 init/chain failed (%s) -> falling back to Built-in",
-                                 evo_lsfg_last_error());
-                    g_agc_dev.interp.lsfg_failed = 1;
-                    g_agc_dev.interp.me_done = 0;
-                    lsfg_fallback = "LSFG failed";
+                    if (target_ver == EVO_LSFG_MODEL_40) {
+                        evo_boot_log("agc interp: LSFG 4.0 init/chain failed (%s) -> falling back to LSFG 3.1",
+                                     evo_lsfg_last_error());
+                        g_agc_dev.interp.lsfg4_failed = 1;
+                        lsfg4_downgraded = 1;
+                        target_ver = EVO_LSFG_MODEL_31;
+                        evo_lsfg_set_model(EVO_LSFG_MODEL_31);
+                        if (evo_lsfg_ensure_chain(src_w, src_h, flow_scale) == 0) {
+                            g_agc_dev.interp.me_done = 0;
+                            use_lsfg = 1;
+                            lsfg_ver = EVO_LSFG_MODEL_31;
+                        } else {
+                            evo_boot_log("agc interp: LSFG 3.1 fallback also failed (%s) -> Built-in",
+                                         evo_lsfg_last_error());
+                            g_agc_dev.interp.lsfg_failed = 1;
+                            g_agc_dev.interp.me_done = 0;
+                            lsfg_fallback = "LSFG failed";
+                        }
+                    } else {
+                        evo_boot_log("agc interp: LSFG 3.1 init/chain failed (%s) -> falling back to Built-in",
+                                     evo_lsfg_last_error());
+                        g_agc_dev.interp.lsfg_failed = 1;
+                        g_agc_dev.interp.me_done = 0;
+                        lsfg_fallback = "LSFG failed";
+                    }
                 } else {
                     g_agc_dev.interp.me_done = 0;
                     use_lsfg = 1;
+                    lsfg_ver = evo_lsfg_active_model();
+                    if (lsfg_ver != EVO_LSFG_MODEL_40 && lsfg_ver != EVO_LSFG_MODEL_31)
+                        lsfg_ver = target_ver;
                 }
             } else {
                 use_lsfg = 1;
+                lsfg_ver = evo_lsfg_active_model();
+                if (lsfg_ver != EVO_LSFG_MODEL_40 && lsfg_ver != EVO_LSFG_MODEL_31)
+                    lsfg_ver = target_ver;
             }
         }
     }
@@ -4640,6 +4761,7 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
 
     if (reason || mode == EVO_AGC_MOTION_SMOOTH_OFF) {
         g_agc_dev.interp.label = (mode == EVO_AGC_MOTION_SMOOTH_OFF) ? "Off"
+            : !strcmp(reason, ">= 90 fps") ? "Off (>= 90 fps)"
             : !strcmp(reason, ">= 40 fps") ? "Off (>= 40 fps)"
             : !strcmp(reason, "24p output") ? "Off (24p output)"
             : !strcmp(reason, "source > 4K") ? "Off (source > 4K)"
@@ -4651,9 +4773,19 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
         mode = EVO_AGC_MOTION_SMOOTH_OFF;
         use_lsfg = 0;
     } else if (use_lsfg) {
-        g_agc_dev.interp.label = (mode == EVO_AGC_MOTION_SMOOTH_MAX) ? "LSFG 3.1 (100%)"
-                               : (mode == EVO_AGC_MOTION_SMOOTH_HIGH) ? "LSFG 3.1 (75%)"
-                               : "LSFG 3.1 (50%)";
+        if (lsfg_ver == EVO_LSFG_MODEL_40) {
+            g_agc_dev.interp.label = (mode == EVO_AGC_MOTION_SMOOTH_MAX) ? "LSFG 4.0 (100%)"
+                                   : (mode == EVO_AGC_MOTION_SMOOTH_HIGH) ? "LSFG 4.0 (75%)"
+                                   : "LSFG 4.0 (50%)";
+        } else if (lsfg4_downgraded) {
+            g_agc_dev.interp.label = (mode == EVO_AGC_MOTION_SMOOTH_MAX) ? "LSFG 3.1 (100%, 4.0 fallback)"
+                                   : (mode == EVO_AGC_MOTION_SMOOTH_HIGH) ? "LSFG 3.1 (75%, 4.0 fallback)"
+                                   : "LSFG 3.1 (50%, 4.0 fallback)";
+        } else {
+            g_agc_dev.interp.label = (mode == EVO_AGC_MOTION_SMOOTH_MAX) ? "LSFG 3.1 (100%)"
+                                   : (mode == EVO_AGC_MOTION_SMOOTH_HIGH) ? "LSFG 3.1 (75%)"
+                                   : "LSFG 3.1 (50%)";
+        }
     } else if (lsfg_fallback) {
         if (!strcmp(lsfg_fallback, "no Lossless.dll"))
             g_agc_dev.interp.label = (mode == EVO_AGC_MOTION_SMOOTH_HIGH)
@@ -4669,9 +4801,10 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
 
     /* The phase is deliberately NOT in the key: it changes every vsync, so
      * keying on it logged a line per presented frame. */
+    const int active_lsfg_tag = use_lsfg ? lsfg_ver : 0;
     const int key[8] = { g_agc_dev.interp.requested, mode, (int)src_w, (int)src_h,
                          (int)(g_agc_dev.interp.source_fps * 100), ten_bit, g_agc_dev.is_hdr,
-                         use_lsfg };
+                         active_lsfg_tag | (g_agc_dev.is_120hz ? 16 : 0) };
     if (memcmp(key, g_agc_dev.interp.last_key, sizeof(key)) != 0) {
         memcpy(g_agc_dev.interp.last_key, key, sizeof(key));
         if (g_agc_dev.interp.requested != EVO_AGC_MOTION_SMOOTH_OFF) {
@@ -4692,14 +4825,14 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
      * exactly the state worth knowing about. */
     const int now_active = (mode != EVO_AGC_MOTION_SMOOTH_OFF);
     if (now_active != g_agc_dev.interp.active_plan)
-        evo_boot_log("agc interp: %s requested=%d cap=%d mode=%d lsfg=%d reason=%s "
+        evo_boot_log("agc interp: %s requested=%d cap=%d mode=%d lsfg=%d hz=%d reason=%s "
                      "src=%ux%u ten=%d fps=%.2f rect=%d,%d %dx%d",
                      now_active ? "ON" : "OFF", g_agc_dev.interp.requested,
-                     g_agc_dev.interp.cap, mode, use_lsfg, reason ? reason : "-",
-                     src_w, src_h, ten_bit, g_agc_dev.interp.source_fps,
-                     x0, y0, x1 - x0, y1 - y0);
+                     g_agc_dev.interp.cap, mode, active_lsfg_tag, (int)target_hz,
+                     reason ? reason : "-", src_w, src_h, ten_bit,
+                     g_agc_dev.interp.source_fps, x0, y0, x1 - x0, y1 - y0);
     g_agc_dev.interp.active_plan = now_active;
-    g_agc_dev.interp.active_lsfg = (now_active && use_lsfg) ? 1 : 0;
+    g_agc_dev.interp.active_lsfg = now_active ? active_lsfg_tag : 0;
     if (!now_active)
         g_agc_dev.interp.last_gpu_us = 0;
     if (mode == EVO_AGC_MOTION_SMOOTH_OFF)
@@ -4717,11 +4850,12 @@ static int agc_motion_smoothing_plan(uint32_t src_w, uint32_t src_h, int ten_bit
                      g_agc_dev.interp.resident_slot_a, g_agc_dev.interp.resident_slot_b);
         evo_agc_motion_smoothing_reset();
         g_agc_dev.interp.active_plan = 1;
-        g_agc_dev.interp.active_lsfg = use_lsfg ? 1 : 0;
+        g_agc_dev.interp.active_lsfg = active_lsfg_tag;
     }
 
     pl->mode = mode;
     pl->use_lsfg = use_lsfg;
+    pl->lsfg_ver = active_lsfg_tag;
     pl->flow_scale = flow_scale;
     pl->phase = g_agc_dev.interp.phase;
     pl->rt_fmt = ten_bit ? 2 : 0;
@@ -4935,11 +5069,6 @@ static int agc_interp_present_single(int slot, const agc_interp_plan_t *ipl, con
  * upscale/present draws, RmlUi OSD, and the mandatory end-of-frame RELEASE_MEM fence. */
 #define EVO_AGC_LSFG_DCB_RESERVE_DWORDS 16384u
 
-/* Frame generation output is capped at 60 fps max (~16.67 ms cadence). On a
- * 120 Hz scanout (8.33 ms vblank), odd ticks within 14 ms reuse the synthesized
- * 60 fps frame into the second scanout buffer instead of running synthesis at 120 fps. */
-#define EVO_AGC_INTERP_MIN_INTERVAL_US  14000LL
-
 static void agc_lsfg_pre_barrier(void)
 {
     const int saved = g_agc_dev.up.strong_bar;
@@ -4971,6 +5100,7 @@ static int agc_interp_lsfg_shared(int slot_idx, const agc_interp_plan_t *ipl)
     }
     agc_lsfg_pre_barrier();
     agc_up_surface_t curr = up_surface(slot_idx, ipl->src_w, ipl->src_h, ipl->rt_fmt);
+    agc_up_surface_t scratch = up_surface(UP_SLOT_INTERP_MV1, ipl->src_w, ipl->src_h, ipl->rt_fmt);
     const ptrdiff_t post_bar_avail = g_agc_dev.current_cb.down - g_agc_dev.current_cb.up;
     if (post_bar_avail <= (ptrdiff_t)(EVO_AGC_LSFG_DCB_RESERVE_DWORDS + 64u))
         return -1;
@@ -4978,13 +5108,16 @@ static int agc_interp_lsfg_shared(int slot_idx, const agc_interp_plan_t *ipl)
     if (++g_agc_dev.interp.lsfg_marker_val == 0u)
         g_agc_dev.interp.lsfg_marker_val = 1u;
     const uint32_t mv = g_agc_dev.interp.lsfg_marker_val;
-    const uint32_t dwords = evo_lsfg_record_shared(
-        g_agc_dev.current_slot, curr.addr, ipl->src_w, ipl->src_h, ipl->rt_fmt,
+    const uint32_t dwords = evo_lsfg_record_shared_ex(
+        g_agc_dev.current_slot, curr.addr, scratch.addr, ipl->src_w, ipl->src_h, ipl->rt_fmt,
         g_agc_dev.current_cb.up, remain,
         (uint32_t *)(uintptr_t)g_agc_dev.interp.lsfg_marker, mv);
     if (dwords == 0u) {
         evo_boot_log("agc interp: LSFG record_shared failed (%s)", evo_lsfg_last_error());
-        g_agc_dev.interp.lsfg_failed = 1;
+        if (evo_lsfg_active_model() == EVO_LSFG_MODEL_40)
+            g_agc_dev.interp.lsfg4_failed = 1;
+        else
+            g_agc_dev.interp.lsfg_failed = 1;
         g_agc_dev.interp.me_done = 0;
         return -1;
     }
@@ -5004,28 +5137,21 @@ static int agc_interp_lsfg_shared(int slot_idx, const agc_interp_plan_t *ipl)
 }
 
 static int agc_interp_lsfg_gen_and_present(const agc_interp_plan_t *ipl,
-                                           const agc_up_plan_t *upl,
-                                           int *out_slot)
+                                           const agc_up_plan_t *upl)
 {
     /* Warmup (< 3 frames fed) or exact Frame B phase (paused / scrubbing / t~1): present real Frame B. */
     if (!evo_lsfg_can_generate() || ipl->phase >= 0.999f || !g_agc_dev.interp.lsfg_marker) {
-        if (out_slot)
-            *out_slot = g_agc_dev.interp.resident_slot_b;
         return agc_interp_present_single(g_agc_dev.interp.resident_slot_b, ipl, upl);
     }
 
     /* Exact Frame A phase (t~0 on 3:2 cadence): present crisp resident Frame A directly
      * rather than running ~40 compute dispatches at clamped phase 0.001. */
     if (ipl->phase <= 0.001f) {
-        if (out_slot)
-            *out_slot = g_agc_dev.interp.resident_slot_a;
         return agc_interp_present_single(g_agc_dev.interp.resident_slot_a, ipl, upl);
     }
 
     const ptrdiff_t avail = g_agc_dev.current_cb.down - g_agc_dev.current_cb.up;
     if (avail <= (ptrdiff_t)(EVO_AGC_LSFG_DCB_RESERVE_DWORDS + 256u)) {
-        if (out_slot)
-            *out_slot = g_agc_dev.interp.resident_slot_b;
         return agc_interp_present_single(g_agc_dev.interp.resident_slot_b, ipl, upl);
     }
 
@@ -5035,8 +5161,6 @@ static int agc_interp_lsfg_gen_and_present(const agc_interp_plan_t *ipl,
     agc_up_surface_t surf_out = up_surface(UP_SLOT_INTERP_LSFG_OUT, ipl->src_w, ipl->src_h, ipl->rt_fmt);
     const ptrdiff_t post_bar_avail = g_agc_dev.current_cb.down - g_agc_dev.current_cb.up;
     if (post_bar_avail <= (ptrdiff_t)(EVO_AGC_LSFG_DCB_RESERVE_DWORDS + 64u)) {
-        if (out_slot)
-            *out_slot = g_agc_dev.interp.resident_slot_b;
         return agc_interp_present_single(g_agc_dev.interp.resident_slot_b, ipl, upl);
     }
     const uint32_t remain = (uint32_t)post_bar_avail - EVO_AGC_LSFG_DCB_RESERVE_DWORDS;
@@ -5050,10 +5174,11 @@ static int agc_interp_lsfg_gen_and_present(const agc_interp_plan_t *ipl,
         (uint32_t *)(uintptr_t)g_agc_dev.interp.lsfg_marker, mv);
     if (dwords == 0u) {
         evo_boot_log("agc interp: LSFG record_gen failed (%s)", evo_lsfg_last_error());
-        g_agc_dev.interp.lsfg_failed = 1;
+        if (evo_lsfg_active_model() == EVO_LSFG_MODEL_40)
+            g_agc_dev.interp.lsfg4_failed = 1;
+        else
+            g_agc_dev.interp.lsfg_failed = 1;
         g_agc_dev.interp.me_done = 0;
-        if (out_slot)
-            *out_slot = g_agc_dev.interp.resident_slot_b;
         return agc_interp_present_single(g_agc_dev.interp.resident_slot_b, ipl, upl);
     }
     static int s_logged_lsfg_gen;
@@ -5071,8 +5196,6 @@ static int agc_interp_lsfg_gen_and_present(const agc_interp_plan_t *ipl,
     g_agc_dev.current_cb.up += dwords;
     g_agc_dev.interp.this_frame = 1;
     agc_lsfg_post_barrier(mv);
-    if (out_slot)
-        *out_slot = UP_SLOT_INTERP_LSFG_OUT;
     return agc_interp_present_single(UP_SLOT_INTERP_LSFG_OUT, ipl, upl);
 }
 
@@ -5228,6 +5351,24 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
 
     const uint32_t src_w = (disp_w > 0 && disp_w <= coded_w) ? (uint32_t)disp_w : (uint32_t)coded_w;
     const uint32_t src_h = (disp_h > 0 && disp_h <= coded_h) ? (uint32_t)disp_h : (uint32_t)coded_h;
+    const int interp_rt_fmt = (ten_bit || hdr_src) ? 2 : 0;
+
+    /* Reset resident pair and clear prior LSFG 4.0 failure BEFORE planning so
+     * mid-stream resolution/format changes (e.g. adaptive <257p -> 1080p or
+     * SDR <-> HDR) build the target 4.0 chain directly instead of building 3.1
+     * for one frame and tearing it down on the next. */
+    if ((g_agc_dev.interp.have_a || g_agc_dev.interp.have_b) &&
+        (g_agc_dev.interp.res_w != src_w ||
+         g_agc_dev.interp.res_h != src_h ||
+         g_agc_dev.interp.res_fmt != interp_rt_fmt ||
+         g_agc_dev.interp.res_hdr != g_agc_dev.is_hdr)) {
+        evo_boot_log("agc interp: stream/output format changed (%ux%u fmt=%d hdr=%d -> %ux%u fmt=%d hdr=%d), resetting",
+                     g_agc_dev.interp.res_w, g_agc_dev.interp.res_h,
+                     g_agc_dev.interp.res_fmt, g_agc_dev.interp.res_hdr,
+                     src_w, src_h, interp_rt_fmt, g_agc_dev.is_hdr);
+        evo_agc_motion_smoothing_reset();
+        g_agc_dev.interp.lsfg4_failed = 0;
+    }
 
     agc_interp_plan_t interp_plan;
     const int interp_active = agc_motion_smoothing_plan(src_w, src_h, ten_bit || hdr_src, sx, sy, &interp_plan);
@@ -5237,19 +5378,6 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
     const int upscale = agc_upscale_plan(src_w, src_h, ten_bit || hdr_src, sx, sy, &up_plan);
 
     if (interp_active) {
-        if ((g_agc_dev.interp.have_a || g_agc_dev.interp.have_b) &&
-            (g_agc_dev.interp.res_w != src_w ||
-             g_agc_dev.interp.res_h != src_h ||
-             g_agc_dev.interp.res_fmt != interp_plan.rt_fmt ||
-             g_agc_dev.interp.res_hdr != g_agc_dev.is_hdr)) {
-            evo_boot_log("agc interp: stream/output format changed (%ux%u fmt=%d hdr=%d -> %ux%u fmt=%d hdr=%d), resetting",
-                         g_agc_dev.interp.res_w, g_agc_dev.interp.res_h,
-                         g_agc_dev.interp.res_fmt, g_agc_dev.interp.res_hdr,
-                         src_w, src_h, interp_plan.rt_fmt, g_agc_dev.is_hdr);
-            evo_agc_motion_smoothing_reset();
-            g_agc_dev.interp.active_plan = 1;
-            g_agc_dev.interp.active_lsfg = interp_plan.use_lsfg ? 1 : 0;
-        }
         g_agc_dev.interp.res_w = src_w;
         g_agc_dev.interp.res_h = src_h;
         g_agc_dev.interp.res_fmt = interp_plan.rt_fmt;
@@ -5275,30 +5403,6 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
         /* Resident frames Frame A and Frame B are already in GPU memory.
          * Never fall through to rotate resident_slot_a <- resident_slot_b on
          * the same pts_b (e.g. after mid-playback LsfgChain rebuild or fallback). */
-        const int64_t now_mono = agc_now_us();
-        if (g_agc_dev.is_120hz && g_agc_dev.interp.me_done &&
-            g_agc_dev.interp.last_synth_pts_b == pts_us &&
-            g_agc_dev.interp.last_synth_us > 0 &&
-            (now_mono - g_agc_dev.interp.last_synth_us) < EVO_AGC_INTERP_MIN_INTERVAL_US) {
-            /* 60 fps cap on a 120 Hz scanout: reuse the just-synthesized frame
-             * into the other scanout buffer without re-running 120 Hz synthesis. */
-            int hold_rc;
-            if (interp_plan.use_lsfg && g_agc_dev.interp.last_synth_slot >= 0) {
-                hold_rc = agc_interp_present_single(g_agc_dev.interp.last_synth_slot,
-                                                    &interp_plan, upscale ? &up_plan : NULL);
-            } else {
-                agc_interp_plan_t held_plan = interp_plan;
-                if (g_agc_dev.interp.last_synth_phase >= 0.0f)
-                    held_plan.phase = g_agc_dev.interp.last_synth_phase;
-                hold_rc = agc_interp_run_warp(&held_plan, upscale ? &up_plan : NULL);
-            }
-            if (hold_rc == 0) {
-                evo_agc_runtime_note_draw();
-                evo_agc_runtime_note_video_pts(pts_us);
-                return 0;
-            }
-        }
-
         if (!g_agc_dev.interp.me_done) {
             if (interp_plan.use_lsfg) {
                 if (agc_interp_lsfg_shared(g_agc_dev.interp.resident_slot_b, &interp_plan) == 0) {
@@ -5307,10 +5411,8 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                     if (agc_interp_present_single(g_agc_dev.interp.resident_slot_b,
                                                   &interp_plan, upscale ? &up_plan : NULL) != 0)
                         return -1;
-                    g_agc_dev.interp.last_synth_us = now_mono;
                     g_agc_dev.interp.last_synth_pts_b = pts_us;
                     g_agc_dev.interp.last_synth_phase = 1.0f;
-                    g_agc_dev.interp.last_synth_slot = g_agc_dev.interp.resident_slot_b;
                     evo_agc_runtime_note_draw();
                     evo_agc_runtime_note_video_pts(pts_us);
                     return 0;
@@ -5324,9 +5426,8 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
             }
         }
 
-        int synth_slot = g_agc_dev.interp.resident_slot_b;
         const int present_rc = interp_plan.use_lsfg
-            ? agc_interp_lsfg_gen_and_present(&interp_plan, upscale ? &up_plan : NULL, &synth_slot)
+            ? agc_interp_lsfg_gen_and_present(&interp_plan, upscale ? &up_plan : NULL)
             : agc_interp_run_warp(&interp_plan, upscale ? &up_plan : NULL);
         if (present_rc == 0) {
             const int is_paused_repeat =
@@ -5334,11 +5435,9 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                  g_agc_dev.interp.last_synth_phase >= 0.999f &&
                  interp_plan.phase >= 0.999f);
             if (!is_paused_repeat)
-                agc_interp_note_output_frame(now_mono);
-            g_agc_dev.interp.last_synth_us = now_mono;
+                agc_interp_note_output_frame(agc_now_us());
             g_agc_dev.interp.last_synth_pts_b = pts_us;
             g_agc_dev.interp.last_synth_phase = interp_plan.phase;
-            g_agc_dev.interp.last_synth_slot = synth_slot;
             /* LSFG sets this_frame inside agc_interp_lsfg_shared/gen_and_present
              * only when compute passes actually ran (skipping paused / exact-phase
              * present_single bypasses). Built-in warp always ran here. */
@@ -5602,23 +5701,17 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                         if (agc_interp_present_single(g_agc_dev.interp.resident_slot_b,
                                                       &interp_plan, upscale ? &up_plan : NULL) != 0)
                             return -1;
-                        g_agc_dev.interp.last_synth_us = agc_now_us();
                         g_agc_dev.interp.last_synth_pts_b = pts_us;
                         g_agc_dev.interp.last_synth_phase = 1.0f;
-                        g_agc_dev.interp.last_synth_slot = g_agc_dev.interp.resident_slot_b;
                         evo_agc_runtime_note_video_pts(pts_us);
                         return 0;
                     }
                 }
-                int synth_slot = g_agc_dev.interp.resident_slot_b;
-                if (agc_interp_lsfg_gen_and_present(&interp_plan, upscale ? &up_plan : NULL, &synth_slot) != 0)
+                if (agc_interp_lsfg_gen_and_present(&interp_plan, upscale ? &up_plan : NULL) != 0)
                     return -1;
-                const int64_t now_mono = agc_now_us();
-                agc_interp_note_output_frame(now_mono);
-                g_agc_dev.interp.last_synth_us = now_mono;
+                agc_interp_note_output_frame(agc_now_us());
                 g_agc_dev.interp.last_synth_pts_b = pts_us;
                 g_agc_dev.interp.last_synth_phase = interp_plan.phase;
-                g_agc_dev.interp.last_synth_slot = synth_slot;
             } else {
                 if (!g_agc_dev.interp.me_done) {
                     if (agc_interp_run_me(src_w, src_h, interp_plan.mode, interp_plan.rt_fmt) != 0) {
@@ -5629,12 +5722,9 @@ int evo_agc_blit_yuv(const uint8_t *y,  int y_pitch,
                 }
                 if (agc_interp_run_warp(&interp_plan, upscale ? &up_plan : NULL) != 0)
                     return -1;
-                const int64_t now_mono = agc_now_us();
-                agc_interp_note_output_frame(now_mono);
-                g_agc_dev.interp.last_synth_us = now_mono;
+                agc_interp_note_output_frame(agc_now_us());
                 g_agc_dev.interp.last_synth_pts_b = pts_us;
                 g_agc_dev.interp.last_synth_phase = interp_plan.phase;
-                g_agc_dev.interp.last_synth_slot = -1;
                 g_agc_dev.interp.this_frame = 1;
             }
         } else {

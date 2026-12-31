@@ -177,6 +177,7 @@ public:
 	LsfgDescriptorWriter& AddSampler(VkSampler sampler);
 	LsfgDescriptorWriter& AddSampledImage(const LsfgImage& image);
 	LsfgDescriptorWriter& AddSampledImage(const LsfgImage* image);
+	LsfgDescriptorWriter& AddSampledView(VkImageView view);
 	LsfgDescriptorWriter& AddStorageImage(const LsfgImage& image);
 	LsfgDescriptorWriter& AddStorageView(VkImageView view);
 	LsfgDescriptorWriter& AddUniformBuffer(VkBuffer buffer, VkDeviceSize size);

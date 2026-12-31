@@ -116,7 +116,6 @@ enum class MotionSmoothing : int {
 
 // Frame interpolation model (Settings -> Experimental -> MOTION MODEL).
 // Values match EVO_AGC_MOTION_MODEL_* in evo_agc_runtime.h.
-// Lsfg4 is reserved in the enum and not yet exposed in the UI.
 enum class MotionModel : int {
     BuiltIn = 0,
     Lsfg3 = 1,

@@ -53,6 +53,7 @@ typedef struct pp_playback {
     int64_t next_pts_us;        /* #105 incoming frame PTS for interpolation */
     int64_t prev_pts_us;        /* #105 previous frame PTS for interpolation */
     int     interp_active;      /* #105: 1 while GPU frame interpolation is active */
+    int     interp_refresh_hz;  /* #105: active output refresh rate (0 = default 60 Hz) */
     int64_t interp_lead_us;     /* #105: ramped clock lead (1-frame hold + vsync midpoint) */
 
     int active;
@@ -171,6 +172,7 @@ int pp_playback_get_video_frame(pp_playback *pb, pp_video_frame *f);
 int pp_playback_get_interp_phase(pp_playback *pb, float *phase);
 
 void    pp_playback_set_interp_active(pp_playback *pb, int active);
+void    pp_playback_set_refresh_hz(pp_playback *pb, int hz);
 int     pp_playback_is_interp_active(pp_playback *pb);
 int64_t pp_playback_get_interp_lead_us(pp_playback *pb);
 

@@ -244,6 +244,7 @@ int                       evo_agc_runtime_get_display_dynamic_range(void);
 /* Refresh rate control & 120 Hz output */
 int                       evo_agc_runtime_supports_120hz(void);
 int                       evo_agc_runtime_is_120hz(void);
+/* Active output refresh rate in Hz (120 / 60 / 50 / 24), or 0 before init. */
 int                       evo_agc_runtime_get_refresh_rate(void);
 int                       evo_agc_runtime_set_120hz(int enable);
 
@@ -375,16 +376,18 @@ const char *evo_agc_upscale_label(void);
  * caller toasts exactly once. */
 int         evo_agc_upscale_take_downgrade(void);
 
-/* #105 frame interpolation (motion smoothing 24 -> 60 fps).
+/* #105 frame interpolation (motion smoothing up to active refresh rate).
  *
  * Settings -> Experimental -> MOTION SMOOTHING (Off / Low / High / Max) and
- * MOTION MODEL (Built-in / LSFG 3.1; LSFG 4.0 reserved).
+ * MOTION MODEL (Built-in / LSFG 3.1 / LSFG 4.0).
  * Built-in: High searches to quarter-pel and warps at full strength; Low stops
  * the search at whole pixels and keeps the warp short and half-strength (Max
  * executes as High).
- * LSFG 3.1: Low = 50% flow scale, High = 75%, Max = 100%, auto-downgrading
+ * LSFG 3.1 / 4.0: Low = 50% flow scale, High = 75%, Max = 100%, auto-downgrading
  * Max -> High -> Low -> Off when over GPU budget.
- * Automatically off for sources >= 40 fps. */
+ * Interpolates up to the active output refresh rate (60 Hz by default, or
+ * 120 Hz when 120 HZ OUTPUT is Playback Only / Always); automatically off when
+ * source fps is already near the output refresh rate. */
 enum {
     EVO_AGC_MOTION_SMOOTH_OFF = 0,
     EVO_AGC_MOTION_SMOOTH_LOW = 1,
@@ -394,7 +397,7 @@ enum {
 enum {
     EVO_AGC_MOTION_MODEL_BUILTIN = 0,
     EVO_AGC_MOTION_MODEL_LSFG3 = 1,
-    EVO_AGC_MOTION_MODEL_LSFG4 = 2,  /* reserved, not exposed in UI yet */
+    EVO_AGC_MOTION_MODEL_LSFG4 = 2,
 };
 /* #119 Deep Blacks: pulls elevated shadows down to true black in the video
  * fragment shader. Takes effect on the next drawn frame. */
@@ -409,15 +412,20 @@ const char *evo_agc_deepblack_badge(void);   /* "" when off - OSD badge text */
 void        evo_agc_motion_smoothing_set_mode(int mode);
 void        evo_agc_motion_smoothing_set_model(int model);
 int         evo_agc_motion_smoothing_lsfg_available(void);
+int         evo_agc_motion_smoothing_lsfg4_available(void);
 void        evo_agc_motion_smoothing_set_phase(float phase);
 void        evo_agc_motion_smoothing_set_source_fps(double fps);
 const char *evo_agc_motion_smoothing_label(void);
 int         evo_agc_motion_smoothing_take_downgrade(void);
 int         evo_agc_motion_smoothing_is_active(void);
+int         evo_agc_motion_smoothing_is_capped_off(void);
 int         evo_agc_motion_smoothing_is_lsfg(void);
 uint32_t    evo_agc_motion_smoothing_gpu_us(void);
 int         evo_agc_motion_smoothing_output_fps(void);
 void        evo_agc_motion_smoothing_reset(void);
+/* Thread-safe notification that a new media file is opening (e.g. Auto Play Next),
+ * consumed on the render thread to clear prior per-file LSFG failures and GPU cap. */
+void        evo_agc_motion_smoothing_on_new_file(void);
 
 /*
  * HDR peak mapping. `nits` is the panel's peak (0 = off: the TV tone-maps, as

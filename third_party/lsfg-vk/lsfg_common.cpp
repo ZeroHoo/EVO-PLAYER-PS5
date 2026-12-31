@@ -289,6 +289,11 @@ LsfgDescriptorWriter& LsfgDescriptorWriter::AddSampledImage(const LsfgImage* ima
 	return PushImage(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_NULL_HANDLE, image == nullptr ? VK_NULL_HANDLE : image->View());
 }
 
+LsfgDescriptorWriter& LsfgDescriptorWriter::AddSampledView(VkImageView view)
+{
+	return PushImage(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_NULL_HANDLE, view);
+}
+
 LsfgDescriptorWriter& LsfgDescriptorWriter::AddStorageImage(const LsfgImage& image)
 {
 	return PushImage(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_NULL_HANDLE, image.View());

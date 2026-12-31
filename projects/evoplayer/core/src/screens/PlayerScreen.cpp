@@ -931,7 +931,7 @@ bool formatLsfgHud(char* out, size_t outSize) {
     const int srcInt = (srcFps > 0.5) ? static_cast<int>(srcFps + 0.5) : 0;
     int outInt = evo_agc_motion_smoothing_output_fps();
     if (outInt <= 0 && perf_render_fps > 0)
-        outInt = (perf_render_fps > 60) ? 60 : perf_render_fps;
+        outInt = perf_render_fps;
     const uint32_t gpuUs = evo_agc_motion_smoothing_gpu_us();
 
     char fpsPart[32];
@@ -944,11 +944,13 @@ bool formatLsfgHud(char* out, size_t outSize) {
     else
         std::snprintf(fpsPart, sizeof(fpsPart), "-- fps");
 
+    const char* smLabel = evo_agc_motion_smoothing_label();
+    const char* tag = (smLabel && std::strncmp(smLabel, "LSFG 4.0", 8) == 0) ? "LSFG 4.0" : "LSFG 3.1";
     if (gpuUs > 0u) {
-        std::snprintf(out, outSize, "LSFG %s | %.1f ms",
-                      fpsPart, static_cast<double>(gpuUs) / 1000.0);
+        std::snprintf(out, outSize, "%s %s | %.1f ms",
+                      tag, fpsPart, static_cast<double>(gpuUs) / 1000.0);
     } else {
-        std::snprintf(out, outSize, "LSFG %s | -- ms", fpsPart);
+        std::snprintf(out, outSize, "%s %s | -- ms", tag, fpsPart);
     }
     return true;
 }
@@ -1775,12 +1777,19 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
                 { "LSFG 3.1 (50%)",                  "LSFG 3.1 · LOW",         1 },
                 { "LSFG 3.1 (75%)",                  "LSFG 3.1 · HIGH",        1 },
                 { "LSFG 3.1 (100%)",                 "LSFG 3.1 · MAX",         1 },
+                { "LSFG 4.0 (50%)",                  "LSFG 4.0 · LOW",         1 },
+                { "LSFG 4.0 (75%)",                  "LSFG 4.0 · HIGH",        1 },
+                { "LSFG 4.0 (100%)",                 "LSFG 4.0 · MAX",         1 },
+                { "LSFG 3.1 (50%, 4.0 fallback)",    "LSFG 3.1 · 4.0 FALLBACK",1 },
+                { "LSFG 3.1 (75%, 4.0 fallback)",    "LSFG 3.1 · 4.0 FALLBACK",1 },
+                { "LSFG 3.1 (100%, 4.0 fallback)",   "LSFG 3.1 · 4.0 FALLBACK",1 },
                 { "Low (Built-in, no Lossless.dll)", "SMOOTH · NO DLL",        1 },
                 { "High (Built-in, no Lossless.dll)","SMOOTH · NO DLL",        1 },
                 { "Low (Built-in, LSFG failed)",     "SMOOTH · FALLBACK",      1 },
                 { "High (Built-in, LSFG failed)",    "SMOOTH · FALLBACK",      1 },
                 { "Off (>= 40 fps)",                 "SMOOTH OFF · HIGH FPS",  0 },
                 { "Off (>= 50 fps)",                 "SMOOTH OFF · HIGH FPS",  0 },
+                { "Off (>= 90 fps)",                 "SMOOTH OFF · HIGH FPS",  0 },
                 { "Off (24p output)",                "SMOOTH OFF · 24P",       0 },
                 { "Off (10-bit/HDR)",                "SMOOTH OFF · 10-BIT",    0 },
                 { "Off (source > 4K)",               "SMOOTH OFF · >4K",       0 },

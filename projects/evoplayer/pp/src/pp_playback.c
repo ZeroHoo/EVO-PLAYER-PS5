@@ -359,19 +359,34 @@ int pp_playback_push_frame(pp_playback *pb, const pp_frame *src)
         else if (pb->gl_ready && pb->display_pts_us > pb->prev_pts_us && pb->prev_pts_us >= 0)
             frame_dur = pb->display_pts_us - pb->prev_pts_us;
 
-        /* 25000..60000 us = 16.7..40.0 fps. Compensate 1-frame hold + 8333 us (half 60Hz vsync).
-         * Ramp at <= 12 ms/frame so consecutive frames always stay published >= 13..30 ms
+        /* 11000..120000 us = 8.3..90.9 fps (aligns with pp_playback_get_interp_phase() and
+         * < 40 fps @ 60 Hz / < 90 fps @ 120 Hz). Compensate 1-frame hold + half a display
+         * vsync (10000 us @ 50 Hz, 8333 us @ 60 Hz, 4166 us @ 120 Hz), capped at 95 ms to
+         * stay within pp_clock's 100 ms early-sleep ceiling.
+         * Scale ramp-up proportionally to frame_dur (clamped to [2000, 12000] us, and keeping
+         * >= 8.5 ms spacing at 120 Hz) so consecutive frames always stay published > 1 full vsync
          * and borrowed decoder planes are never overwritten before the render thread uploads them. */
         next_lead = pb->interp_lead_us;
+        int64_t half_vsync = (pb->interp_refresh_hz >= 45)
+                                 ? (500000LL / (int64_t)pb->interp_refresh_hz)
+                                 : 8333LL;
+        int64_t ramp_up = (frame_dur > 0) ? (frame_dur / 3) : 6000;
+        if (pb->interp_refresh_hz >= 90 && frame_dur > 8500 && frame_dur - ramp_up < 8500)
+            ramp_up = frame_dur - 8500;
+        if (ramp_up < 2000) ramp_up = 2000;
+        if (ramp_up > 12000) ramp_up = 12000;
         int64_t target_lead = 0;
         if (pb->interp_active) {
-            if (frame_dur >= 25000 && frame_dur <= 60000)
-                target_lead = frame_dur + 8333;
-            else
+            if (frame_dur >= 11000 && frame_dur <= 120000) {
+                target_lead = frame_dur + half_vsync;
+                if (target_lead > 95000)
+                    target_lead = 95000;
+            } else {
                 target_lead = next_lead; /* hold across single timestamp jitter */
+            }
         }
         if (next_lead < target_lead) {
-            next_lead += 12000;
+            next_lead += ramp_up;
             if (next_lead > target_lead) next_lead = target_lead;
         } else if (next_lead > target_lead) {
             next_lead -= 12000;
@@ -561,7 +576,7 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
         return 0;
 
     int64_t pts_a, pts_b, prev_pts, lead_us;
-    int ready, interp_on;
+    int ready, interp_on, refresh_hz;
     if (pb->lock)
         pthread_mutex_lock(mtx(pb));
     pts_a = pb->display_pts_us;
@@ -570,6 +585,7 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
     ready = pb->gl_ready && !pb->hold_valid;
     lead_us = pb->interp_lead_us;
     interp_on = pb->interp_active;
+    refresh_hz = pb->interp_refresh_hz;
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));
 
@@ -586,9 +602,10 @@ int pp_playback_get_interp_phase(pp_playback *pb, float *phase)
     if (dur_us < 8000 || dur_us > 120000)
         return 0;
 
-    /* Compensate sampling-to-scanout offset (8.33 ms half-vsync at 60Hz) immediately,
-     * and the full ramped 1-frame + half-vsync lead once push_frame advances it. */
-    int64_t sample_offset_us = (lead_us > 0) ? lead_us : (interp_on ? 8333 : 0);
+    /* Compensate sampling-to-scanout offset (half-vsync: 10 ms @ 50 Hz, 8.33 ms @ 60 Hz,
+     * 4.17 ms @ 120 Hz) immediately, and the full ramped 1-frame + half-vsync lead once push_frame advances it. */
+    int64_t half_vsync = (refresh_hz >= 45) ? (500000LL / (int64_t)refresh_hz) : 8333LL;
+    int64_t sample_offset_us = (lead_us > 0) ? lead_us : (interp_on ? half_vsync : 0);
     int64_t now_media = pp_clock_media_us(&pb->clock) + sample_offset_us;
     int64_t elapsed = now_media - pts_a;
     if (elapsed < 0)
@@ -610,6 +627,19 @@ void pp_playback_set_interp_active(pp_playback *pb, int active)
     if (pb->lock)
         pthread_mutex_lock(mtx(pb));
     pb->interp_active = active;
+    if (pb->lock)
+        pthread_mutex_unlock(mtx(pb));
+}
+
+void pp_playback_set_refresh_hz(pp_playback *pb, int hz)
+{
+    if (!pb)
+        return;
+    if (hz < 0)
+        hz = 0;
+    if (pb->lock)
+        pthread_mutex_lock(mtx(pb));
+    pb->interp_refresh_hz = hz;
     if (pb->lock)
         pthread_mutex_unlock(mtx(pb));
 }

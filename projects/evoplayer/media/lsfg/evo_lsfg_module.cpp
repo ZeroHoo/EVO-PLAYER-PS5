@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// EVO Player LSFG 3.1 compute module (compiled into assets/lsfg/libevo_lsfg.so).
+// EVO Player LSFG 3.1 + 4.0 compute module (compiled into assets/lsfg/libevo_lsfg.so).
 //
-// Reuses ps5-vicefx's ps5vk + libpsbc + lsfg-vk + dxbc2spv stack:
+// Reuses ps5-vicefx's ps5vk + libpsbc + lsfg-vk + dxbc2spv stack and adds Longshot Oberon's
+// FP16 DXBC->SPIR-V translator and LSFG 4.0 compute chain:
 //  - Wave-ID ISA patch (evo_lsfg_code_flush replacing ps5vk_flush_cpu_cache in ps5vk_compute.o)
 //  - Suppresses hardcoded /data/ps5-*.txt debug dumps from prebuilt driver archives
-//  - Supports both Lossless Scaling 3.2.2.0 (native SPIR-V) and 3.3.0.0 (DXBC -> SPIR-V cache)
-//  - Compiles the 25 LSFG compute shaders once per session; rebuilds only LsfgChain on resize/flow change
+//  - Supports Lossless Scaling 3.2.2.0 (native 3.1 SPIR-V) and 3.3.0.0 (v2 dual 3.1 + 4.0 cache)
+//  - Isolates LSFG 4.0 translation/load failures so LSFG 3.1 playback is never broken
+//  - Compiles each model's shared compute pipelines once per session (persisted via PS5VK_SHADER_CACHE_DIR)
 //  - Zero-copy input/output binding onto EVO's 64KB_R_X scratch targets via ps5vk_ps5_set_raw_view()
 //    (both 8-bit 8_8_8_8_UNORM and 10-bit 2_10_10_10_UNORM)
 //  - Inline compute PM4 generation via ps5vk_ps5_build_inline() directly into EVO's AGC DCB
@@ -14,6 +16,7 @@
 
 #include "GS/Renderers/Vulkan/VKLoader.h"
 #include "lossless_dll.h"
+#include "lsfg4_chain.h"
 #include "lsfg_chain.h"
 #include "lsfg_common.h"
 #include "lsfg_shaders.h"
@@ -84,6 +87,8 @@ void build_raw_tsharp(uint64_t gpu_addr, uint32_t width, uint32_t height, int fm
 
 struct LsfgState {
     bool initialized = false;
+    uint32_t dll_caps = 0;
+
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
@@ -95,14 +100,26 @@ struct LsfgState {
     VkCommandBuffer cmd_gen[EVO_LSFG_CMD_SLOTS] = {};
 
     lsfg::Device lsfg_dev;
-    std::unique_ptr<lsfg::LsfgShaders> shaders;
-    std::unique_ptr<lsfg::LsfgPipelines> pipelines;
 
-    /* 3 tiny 8x8 dummy images whose views carry EVO's raw T# overrides. */
+    /* LSFG 3.1 state (always required) */
+    std::unique_ptr<lsfg::LsfgShaders> shaders31;
+    std::unique_ptr<lsfg::LsfgPipelines> pipelines31;
+    std::unique_ptr<lsfg::LsfgChain> chain31;
+
+    /* LSFG 4.0 state (optional; isolated so failures never break 3.1) */
+    bool v40_available = false;
+    lsfg::Lsfg4Formats formats40;
+    std::unique_ptr<lsfg::LsfgShaders> shaders40;
+    std::unique_ptr<lsfg::Lsfg4Pipelines> pipelines40;
+    std::unique_ptr<lsfg::Lsfg4Chain> chain40;
+
+    /* Tiny 8x8 dummy images whose views carry EVO's raw T# overrides. */
     lsfg::LsfgImage dummy_frame[2];
     lsfg::LsfgImage dummy_out;
+    lsfg::LsfgImage dummy_copy;
 
-    std::unique_ptr<lsfg::LsfgChain> chain;
+    int requested_model = EVO_LSFG_MODEL_31;
+    int active_model = 0; /* 0 = no chain, 3 = LSFG 3.1, 4 = LSFG 4.0 */
     uint32_t chain_w = 0;
     uint32_t chain_h = 0;
     float chain_flow_scale = 0.0f;
@@ -111,6 +128,8 @@ struct LsfgState {
     uint64_t last_shared_count = 0;
     int last_fmt = -1;
     bool can_generate = false;
+    bool v40_motion_valid = false;
+    uint64_t v40_motion_count = 0;
 };
 
 LsfgState g_st;
@@ -127,12 +146,16 @@ void clear_raw_views()
         ps5vk_ps5_set_raw_view(g_st.dummy_frame[1].View(), nullptr);
     if (g_st.dummy_out.View() != VK_NULL_HANDLE)
         ps5vk_ps5_set_raw_view(g_st.dummy_out.View(), nullptr);
+    if (g_st.dummy_copy.View() != VK_NULL_HANDLE)
+        ps5vk_ps5_set_raw_view(g_st.dummy_copy.View(), nullptr);
 }
 
 void destroy_chain()
 {
     clear_raw_views();
-    g_st.chain.reset();
+    g_st.chain31.reset();
+    g_st.chain40.reset();
+    g_st.active_model = 0;
     g_st.chain_w = 0;
     g_st.chain_h = 0;
     g_st.chain_flow_scale = 0.0f;
@@ -140,6 +163,8 @@ void destroy_chain()
     g_st.last_shared_count = 0;
     g_st.last_fmt = -1;
     g_st.can_generate = false;
+    g_st.v40_motion_valid = false;
+    g_st.v40_motion_count = 0;
 }
 
 } // namespace
@@ -201,6 +226,11 @@ extern "C" __attribute__((used)) FILE *evo_lsfg_log_fopen(const char *path, cons
 
 extern "C" {
 
+int evo_lsfg_mod_probe_dll(const char *dll_path, uint32_t *out_caps)
+{
+    return lsfg_cache_probe_dll(dll_path, out_caps);
+}
+
 int evo_lsfg_mod_init(evo_lsfg_log_fn log_fn,
                       const char *dll_path_arg,
                       const char *cache_path_arg)
@@ -210,7 +240,7 @@ int evo_lsfg_mod_init(evo_lsfg_log_fn log_fn,
     if (g_st.initialized)
         return 0;
 
-    /* 1. Locate Lossless.dll and prepare 3.3.0.0 DXBC->SPIR-V cache if needed. */
+    /* 1. Locate Lossless.dll, probe capabilities, and prepare v2 dual-model cache. */
     char dll_path[256] = {};
     if (dll_path_arg && dll_path_arg[0]) {
         std::snprintf(dll_path, sizeof(dll_path), "%s", dll_path_arg);
@@ -220,7 +250,14 @@ int evo_lsfg_mod_init(evo_lsfg_log_fn log_fn,
     }
     const char *cache_path = (cache_path_arg && cache_path_arg[0]) ? cache_path_arg : LSFG_CACHE_PATH;
     lsfg::SetLsfgSpirvCachePath(cache_path);
-    log_msg(0, "found Lossless.dll at %s (cache %s)", dll_path, cache_path);
+
+    g_st.dll_caps = 0;
+    (void)lsfg_cache_probe_dll(dll_path, &g_st.dll_caps);
+    log_msg(0, "found Lossless.dll at %s (caps=0x%x v3.1=%d v4.0=%d, cache=%s)",
+            dll_path, g_st.dll_caps,
+            (g_st.dll_caps & (LSFG_DLL_CAP_V31_SPIRV | LSFG_DLL_CAP_V31_DXBC)) ? 1 : 0,
+            (g_st.dll_caps & (LSFG_DLL_CAP_V40_SPIRV | LSFG_DLL_CAP_V40_DXBC)) ? 1 : 0,
+            cache_path);
 
     char cache_msg[320] = {};
     const int cache_rc = lsfg_cache_prepare_at(dll_path, cache_path, cache_msg, sizeof(cache_msg));
@@ -231,16 +268,18 @@ int evo_lsfg_mod_init(evo_lsfg_log_fn log_fn,
         return -2;
     }
 
-    lsfg::ShaderModules modules;
+    lsfg::ShaderModules modules31;
     uint64_t dll_size = 0;
-    const lsfg::LosslessStatus lstatus = lsfg::LoadShaderModules(dll_path, modules, &dll_size);
+    const lsfg::LosslessStatus lstatus =
+        lsfg::LoadShaderModulesForSet(dll_path, lsfg::LsfgShaderSet::V31_Performance, modules31, &dll_size);
     if (lstatus != lsfg::LosslessStatus::Ok) {
-        set_error(std::string("LoadShaderModules failed: ") + lsfg::LosslessStatusText(lstatus));
+        set_error(std::string("LoadShaderModules(3.1) failed: ") + lsfg::LosslessStatusText(lstatus));
         return -3;
     }
-    log_msg(0, "loaded %zu LSFG shaders from %s (%llu bytes, %s)",
-            modules.size(), dll_path, static_cast<unsigned long long>(dll_size),
-            lsfg::ShadersFromCache() ? "cached DXBC->SPIR-V" : "native SPIR-V");
+    log_msg(0, "loaded %zu LSFG 3.1 shaders from %s (%llu bytes, %s, flags=0x%x)",
+            modules31.size(), dll_path, static_cast<unsigned long long>(dll_size),
+            lsfg::ShadersFromCache() ? "cached DXBC->SPIR-V" : "native SPIR-V",
+            lsfg::LastCacheFlags());
 
     /* 2. Bring up ps5vk + VMA. */
     if (!Vulkan::LoadVulkanLibrary()) {
@@ -338,7 +377,7 @@ int evo_lsfg_mod_init(evo_lsfg_log_fn log_fn,
         return -12;
     }
 
-    /* 3. Probe storage-image format (ps5vk needs R32_SFLOAT in place of R8_UNORM). */
+    /* 3. Probe 3.1 storage-image format (ps5vk needs R32_SFLOAT in place of R8_UNORM). */
     auto supports_storage = [&](VkFormat f) {
         VkFormatProperties props = {};
         vkGetPhysicalDeviceFormatProperties(g_st.physical, f, &props);
@@ -352,41 +391,78 @@ int evo_lsfg_mod_init(evo_lsfg_log_fn log_fn,
             return -13;
         }
         size_t retyped = 0;
-        for (auto &[id, words] : modules)
+        for (auto &[id, words] : modules31)
             retyped += lsfg::RetypeStorageImages(words, lsfg::SPIRV_IMAGE_FORMAT_R8, lsfg::SPIRV_IMAGE_FORMAT_R32F);
         lsfg::SetLsfgFlowFormat(VK_FORMAT_R32_SFLOAT);
-        log_msg(0, "flow format: R32_SFLOAT (%zu R8 storage declarations retyped)", retyped);
+        log_msg(0, "3.1 flow format: R32_SFLOAT (%zu R8 storage declarations retyped)", retyped);
     } else {
         lsfg::SetLsfgFlowFormat(lsfg::LSFG_FLOW_FORMAT);
     }
 
-    /* 4. Create shader modules once (reused across resolution / flow-scale changes). */
+    /* 4. Create LSFG 3.1 shader modules once (reused across resolution / flow-scale changes). */
     g_st.lsfg_dev.physical = g_st.physical;
     g_st.lsfg_dev.device = g_st.device;
     g_st.lsfg_dev.allocator = g_st.allocator;
     g_st.lsfg_dev.error.clear();
 
-    g_st.shaders = std::make_unique<lsfg::LsfgShaders>(g_st.lsfg_dev, modules);
-    if (!g_st.shaders->IsValid() || !g_st.lsfg_dev.Ok()) {
-        set_error(g_st.lsfg_dev.error.empty() ? "LsfgShaders init failed" : g_st.lsfg_dev.error);
+    g_st.shaders31 = std::make_unique<lsfg::LsfgShaders>(g_st.lsfg_dev, modules31);
+    if (!g_st.shaders31->IsValid() || !g_st.lsfg_dev.Ok()) {
+        set_error(g_st.lsfg_dev.error.empty() ? "LsfgShaders(3.1) init failed" : g_st.lsfg_dev.error);
         evo_lsfg_mod_shutdown();
         return -14;
     }
 
-    /* 5. Create 3 tiny 8x8 dummy images whose VkImageViews receive EVO's raw T# overrides. */
+    /* 5. Optionally load LSFG 4.0 shaders (isolated: any failure leaves 3.1 completely intact). */
+    g_st.v40_available = false;
+    g_st.formats40 = lsfg::ProbeLsfg4Formats(g_st.physical);
+    if ((g_st.dll_caps & (LSFG_DLL_CAP_V40_SPIRV | LSFG_DLL_CAP_V40_DXBC)) != 0u) {
+        if (!g_st.formats40.valid) {
+            log_msg(1, "LSFG 4.0 unavailable: required compute image formats unsupported by driver");
+        } else {
+            lsfg::ShaderModules modules40;
+            const lsfg::LosslessStatus st40 =
+                lsfg::LoadShaderModulesForSet(dll_path, lsfg::LsfgShaderSet::V40, modules40);
+            if (st40 != lsfg::LosslessStatus::Ok) {
+                log_msg(1, "LSFG 4.0 unavailable: LoadShaderModules(4.0) -> %s", lsfg::LosslessStatusText(st40));
+            } else {
+                g_st.lsfg_dev.error.clear();
+                g_st.shaders40 = std::make_unique<lsfg::LsfgShaders>(g_st.lsfg_dev, modules40);
+                if (!g_st.shaders40->IsValid() || !g_st.lsfg_dev.Ok()) {
+                    log_msg(1, "LSFG 4.0 shader module creation failed (%s) -> keeping 3.1 only",
+                            g_st.lsfg_dev.error.c_str());
+                    g_st.shaders40.reset();
+                    g_st.lsfg_dev.error.clear();
+                } else {
+                    g_st.v40_available = true;
+                    log_msg(0, "LSFG 4.0 shaders ready (%zu modules, fp16=%d, formats: rgba8=%d rg16f=%d r16f=%d)",
+                            modules40.size(),
+                            (lsfg::LastCacheFlags() & lsfg::CacheFlags::V40_FP16) ? 1 : 0,
+                            static_cast<int>(g_st.formats40.rgba8),
+                            static_cast<int>(g_st.formats40.rg16f),
+                            static_cast<int>(g_st.formats40.r16f));
+                }
+            }
+        }
+    } else {
+        log_msg(0, "LSFG 4.0 not present in Lossless.dll (3.2.x DLL); LSFG 3.1 available");
+    }
+
+    /* 6. Create 4 tiny 8x8 dummy images whose VkImageViews receive EVO's raw T# overrides. */
     const VkExtent2D tiny{8u, 8u};
     const VkImageUsageFlags dummy_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
     g_st.dummy_frame[0] = lsfg::LsfgImage(g_st.lsfg_dev, tiny, VK_FORMAT_R8G8B8A8_UNORM, dummy_usage);
     g_st.dummy_frame[1] = lsfg::LsfgImage(g_st.lsfg_dev, tiny, VK_FORMAT_R8G8B8A8_UNORM, dummy_usage);
     g_st.dummy_out = lsfg::LsfgImage(g_st.lsfg_dev, tiny, VK_FORMAT_R8G8B8A8_UNORM, dummy_usage);
+    g_st.dummy_copy = lsfg::LsfgImage(g_st.lsfg_dev, tiny, VK_FORMAT_R8G8B8A8_UNORM, dummy_usage);
     if (!g_st.lsfg_dev.Ok() || g_st.dummy_frame[0].View() == VK_NULL_HANDLE ||
-        g_st.dummy_frame[1].View() == VK_NULL_HANDLE || g_st.dummy_out.View() == VK_NULL_HANDLE) {
+        g_st.dummy_frame[1].View() == VK_NULL_HANDLE || g_st.dummy_out.View() == VK_NULL_HANDLE ||
+        g_st.dummy_copy.View() == VK_NULL_HANDLE) {
         set_error(g_st.lsfg_dev.error.empty() ? "dummy view allocation failed" : g_st.lsfg_dev.error);
         evo_lsfg_mod_shutdown();
         return -15;
     }
 
-    /* 6. Command pool and per-slot command buffers (EVO_LSFG_CMD_SLOTS = 3). */
+    /* 7. Command pool and per-slot command buffers (EVO_LSFG_CMD_SLOTS = 3). */
     VkCommandPoolCreateInfo pci = {};
     pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -411,13 +487,44 @@ int evo_lsfg_mod_init(evo_lsfg_log_fn log_fn,
     }
 
     g_st.initialized = true;
-    log_msg(0, "LSFG 3.1 module initialized (ready for chain creation)");
+    log_msg(0, "LSFG module initialized (3.1=ready, 4.0=%s)", g_st.v40_available ? "ready" : "unavailable");
     return 0;
+}
+
+int evo_lsfg_mod_has_model(int model_ver)
+{
+    if (!g_st.initialized)
+        return 0;
+    if (model_ver == EVO_LSFG_MODEL_40)
+        return (g_st.v40_available && g_st.shaders40) ? 1 : 0;
+    if (model_ver == EVO_LSFG_MODEL_31)
+        return g_st.shaders31 ? 1 : 0;
+    return 0;
+}
+
+int evo_lsfg_mod_set_model(int model_ver)
+{
+    const int target = (model_ver == EVO_LSFG_MODEL_40) ? EVO_LSFG_MODEL_40 : EVO_LSFG_MODEL_31;
+    g_st.requested_model = target;
+    return 0;
+}
+
+int evo_lsfg_mod_active_model(void)
+{
+    return g_st.active_model;
 }
 
 int evo_lsfg_mod_needs_rebuild(uint32_t src_w, uint32_t src_h, float flow_scale)
 {
-    if (!g_st.initialized || !g_st.chain)
+    if (!g_st.initialized)
+        return 1;
+    if (g_st.active_model != g_st.requested_model)
+        return 1;
+    if (g_st.active_model == EVO_LSFG_MODEL_40 && !g_st.chain40)
+        return 1;
+    if (g_st.active_model == EVO_LSFG_MODEL_31 && !g_st.chain31)
+        return 1;
+    if (g_st.active_model == 0)
         return 1;
     if (g_st.chain_w != src_w || g_st.chain_h != src_h)
         return 1;
@@ -428,7 +535,7 @@ int evo_lsfg_mod_needs_rebuild(uint32_t src_w, uint32_t src_h, float flow_scale)
 
 int evo_lsfg_mod_ensure_chain(uint32_t src_w, uint32_t src_h, float flow_scale)
 {
-    if (!g_st.initialized || !g_st.shaders) {
+    if (!g_st.initialized || !g_st.shaders31) {
         set_error("evo_lsfg_mod_ensure_chain called before init");
         return -1;
     }
@@ -447,46 +554,97 @@ int evo_lsfg_mod_ensure_chain(uint32_t src_w, uint32_t src_h, float flow_scale)
     destroy_chain();
     g_st.lsfg_dev.error.clear();
 
+    const VkExtent2D ext{src_w, src_h};
     bool compiled_now = false;
-    if (!g_st.pipelines) {
+
+    if (g_st.requested_model == EVO_LSFG_MODEL_40) {
+        if (!g_st.v40_available || !g_st.shaders40) {
+            set_error("LSFG 4.0 shaders unavailable for current Lossless.dll");
+            return -4;
+        }
+        if (!g_st.pipelines40) {
+            g_wf_seen = g_wf_codes = g_wf_sites = 0;
+            g_st.pipelines40 = std::make_unique<lsfg::Lsfg4Pipelines>(g_st.lsfg_dev, *g_st.shaders40);
+            if (!g_st.lsfg_dev.Ok() || !g_st.pipelines40) {
+                const std::string err = g_st.lsfg_dev.error.empty() ? "Lsfg4Pipelines compile failed" : g_st.lsfg_dev.error;
+                g_st.pipelines40.reset();
+                g_st.lsfg_dev.error.clear();
+                set_error(err);
+                return -3;
+            }
+            compiled_now = true;
+            if (g_wf_sites > 0u) {
+                log_msg(0, "compiled %u shared LSFG 4.0 pipelines (wavefix: %u/%u, %u sites)",
+                        g_wf_seen, g_wf_codes, g_wf_seen, g_wf_sites);
+            } else {
+                log_msg(0, "compiled %u shared LSFG 4.0 pipelines", g_wf_seen);
+            }
+        }
+
+        g_st.chain40 = std::make_unique<lsfg::Lsfg4Chain>(
+            g_st.lsfg_dev, *g_st.pipelines40, g_st.formats40, ext, flow_scale,
+            g_st.dummy_frame[0].View(), g_st.dummy_frame[1].View(),
+            g_st.dummy_out.View(), g_st.dummy_copy.View());
+
+        if (!g_st.lsfg_dev.Ok() || !g_st.chain40 || !g_st.chain40->IsValid()) {
+            const std::string err = g_st.lsfg_dev.error.empty() ? "Lsfg4Chain build failed" : g_st.lsfg_dev.error;
+            destroy_chain();
+            g_st.lsfg_dev.error.clear();
+            set_error(err);
+            return -3;
+        }
+
+        g_st.active_model = EVO_LSFG_MODEL_40;
+        g_st.chain_w = src_w;
+        g_st.chain_h = src_h;
+        g_st.chain_flow_scale = flow_scale;
+
+        log_msg(0, "built LSFG 4.0 chain %ux%u flow=%.0f%% (eff=%.0f%%, %d levels, %zu steps in %d groups, %zu images, pipelines=%s)",
+                src_w, src_h, static_cast<double>(flow_scale * 100.0f),
+                static_cast<double>(g_st.chain40->EffectiveFlowScale() * 100.0f),
+                g_st.chain40->Levels(), g_st.chain40->StepCount(), g_st.chain40->GroupCount(),
+                g_st.chain40->ImageCount(), compiled_now ? "compiled" : "reused");
+        return 0;
+    }
+
+    /* LSFG 3.1 path */
+    if (!g_st.pipelines31) {
         g_wf_seen = g_wf_codes = g_wf_sites = 0;
-        g_st.pipelines = std::make_unique<lsfg::LsfgPipelines>(g_st.lsfg_dev, *g_st.shaders);
-        if (!g_st.lsfg_dev.Ok() || !g_st.pipelines) {
+        g_st.pipelines31 = std::make_unique<lsfg::LsfgPipelines>(g_st.lsfg_dev, *g_st.shaders31);
+        if (!g_st.lsfg_dev.Ok() || !g_st.pipelines31) {
             const std::string err = g_st.lsfg_dev.error.empty() ? "LsfgPipelines compile failed" : g_st.lsfg_dev.error;
-            g_st.pipelines.reset();
+            g_st.pipelines31.reset();
+            g_st.lsfg_dev.error.clear();
             set_error(err);
             return -3;
         }
         compiled_now = true;
         if (g_wf_sites > 0u) {
-            log_msg(0, "compiled %u shared LSFG pipelines (wavefix: %u/%u, %u sites)",
+            log_msg(0, "compiled %u shared LSFG 3.1 pipelines (wavefix: %u/%u, %u sites)",
                     g_wf_seen, g_wf_codes, g_wf_seen, g_wf_sites);
         } else {
-            log_msg(0, "compiled %u shared LSFG pipelines", g_wf_seen);
+            log_msg(0, "compiled %u shared LSFG 3.1 pipelines", g_wf_seen);
         }
     }
 
-    const VkExtent2D ext{src_w, src_h};
-    g_st.chain = std::make_unique<lsfg::LsfgChain>(
-        g_st.lsfg_dev, *g_st.pipelines, ext, VK_FORMAT_R8G8B8A8_UNORM, flow_scale,
+    g_st.chain31 = std::make_unique<lsfg::LsfgChain>(
+        g_st.lsfg_dev, *g_st.pipelines31, ext, VK_FORMAT_R8G8B8A8_UNORM, flow_scale,
         g_st.dummy_frame[0].View(), g_st.dummy_frame[1].View(), g_st.dummy_out.View());
 
-    if (!g_st.lsfg_dev.Ok() || !g_st.chain) {
+    if (!g_st.lsfg_dev.Ok() || !g_st.chain31) {
         const std::string err = g_st.lsfg_dev.error.empty() ? "LsfgChain build failed" : g_st.lsfg_dev.error;
         destroy_chain();
+        g_st.lsfg_dev.error.clear();
         set_error(err);
         return -3;
     }
 
+    g_st.active_model = EVO_LSFG_MODEL_31;
     g_st.chain_w = src_w;
     g_st.chain_h = src_h;
     g_st.chain_flow_scale = flow_scale;
-    g_st.frame_count = 0;
-    g_st.last_shared_count = 0;
-    g_st.last_fmt = -1;
-    g_st.can_generate = false;
 
-    log_msg(0, "built LSFG chain %ux%u flow=%.0f%% (pipelines=%s)",
+    log_msg(0, "built LSFG 3.1 chain %ux%u flow=%.0f%% (pipelines=%s)",
             src_w, src_h, static_cast<double>(flow_scale * 100.0f),
             compiled_now ? "compiled" : "reused");
     return 0;
@@ -498,19 +656,31 @@ void evo_lsfg_mod_reset(void)
     g_st.last_shared_count = 0;
     g_st.last_fmt = -1;
     g_st.can_generate = false;
+    g_st.v40_motion_valid = false;
+    g_st.v40_motion_count = 0;
 }
 
-uint32_t evo_lsfg_mod_record_shared(uint32_t frame_slot,
-                                    uint64_t curr_gpu_addr,
-                                    uint32_t src_w, uint32_t src_h,
-                                    int fmt,
-                                    uint32_t *dst, uint32_t max_words,
-                                    uint32_t *marker, uint32_t marker_value)
+uint32_t evo_lsfg_mod_record_shared_ex(uint32_t frame_slot,
+                                       uint64_t curr_gpu_addr,
+                                       uint64_t scratch_gpu_addr,
+                                       uint32_t src_w, uint32_t src_h,
+                                       int fmt,
+                                       uint32_t *dst, uint32_t max_words,
+                                       uint32_t *marker, uint32_t marker_value)
 {
-    if (!g_st.initialized || !g_st.chain || !dst || !marker || max_words < 64u ||
+    if (!g_st.initialized || g_st.active_model == 0 || !dst || !marker || max_words < 64u ||
         curr_gpu_addr == 0u || (curr_gpu_addr & 0x1fffffull) != 0u ||
         src_w != g_st.chain_w || src_h != g_st.chain_h)
         return 0;
+
+    if (g_st.active_model == EVO_LSFG_MODEL_40) {
+        if (!g_st.chain40 || scratch_gpu_addr == 0u || (scratch_gpu_addr & 0x1fffffull) != 0u) {
+            set_error("LSFG 4.0 record_shared requires 2MB-aligned scratch_gpu_addr for OutputC");
+            return 0;
+        }
+    } else if (!g_st.chain31) {
+        return 0;
+    }
 
     if (g_st.last_fmt >= 0 && g_st.last_fmt != fmt) {
         log_msg(0, "format changed %d -> %d, resetting LSFG history", g_st.last_fmt, fmt);
@@ -524,6 +694,12 @@ uint32_t evo_lsfg_mod_record_shared(uint32_t frame_slot,
     build_raw_tsharp(curr_gpu_addr, src_w, src_h, fmt, words);
     ps5vk_ps5_set_raw_view(g_st.dummy_frame[curr_idx].View(), words);
 
+    if (g_st.active_model == EVO_LSFG_MODEL_40) {
+        uint32_t w_copy[8];
+        build_raw_tsharp(scratch_gpu_addr, src_w, src_h, fmt, w_copy);
+        ps5vk_ps5_set_raw_view(g_st.dummy_copy.View(), w_copy);
+    }
+
     VkCommandBuffer cmd = g_st.cmd_shared[frame_slot % EVO_LSFG_CMD_SLOTS];
     if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS)
         return 0;
@@ -533,8 +709,15 @@ uint32_t evo_lsfg_mod_record_shared(uint32_t frame_slot,
     if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS)
         return 0;
 
-    const bool run_beta = (count >= 2u);
-    g_st.chain->DispatchShared(lsfg::CommandBuffer(cmd), count, run_beta);
+    bool ready_to_gen = false;
+    if (g_st.active_model == EVO_LSFG_MODEL_40) {
+        g_st.chain40->DispatchFeatures(lsfg::CommandBuffer(cmd), count);
+        ready_to_gen = (count >= 1u); /* LSFG 4.0 keeps 2 frame ages (A + B) */
+    } else {
+        const bool run_beta = (count >= 2u);
+        g_st.chain31->DispatchShared(lsfg::CommandBuffer(cmd), count, run_beta);
+        ready_to_gen = run_beta; /* LSFG 3.1 keeps 3 frame ages */
+    }
 
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
         return 0;
@@ -547,8 +730,21 @@ uint32_t evo_lsfg_mod_record_shared(uint32_t frame_slot,
 
     g_st.last_shared_count = count;
     g_st.frame_count = count + 1u;
-    g_st.can_generate = run_beta;
+    g_st.can_generate = ready_to_gen;
+    g_st.v40_motion_valid = false;
     return dwords;
+}
+
+uint32_t evo_lsfg_mod_record_shared(uint32_t frame_slot,
+                                    uint64_t curr_gpu_addr,
+                                    uint32_t src_w, uint32_t src_h,
+                                    int fmt,
+                                    uint32_t *dst, uint32_t max_words,
+                                    uint32_t *marker, uint32_t marker_value)
+{
+    return evo_lsfg_mod_record_shared_ex(frame_slot, curr_gpu_addr, 0u,
+                                         src_w, src_h, fmt,
+                                         dst, max_words, marker, marker_value);
 }
 
 uint32_t evo_lsfg_mod_record_gen(uint32_t frame_slot,
@@ -561,12 +757,15 @@ uint32_t evo_lsfg_mod_record_gen(uint32_t frame_slot,
                                  uint32_t *dst, uint32_t max_words,
                                  uint32_t *marker, uint32_t marker_value)
 {
-    if (!g_st.initialized || !g_st.chain || !g_st.can_generate ||
+    if (!g_st.initialized || g_st.active_model == 0 || !g_st.can_generate ||
         !dst || !marker || max_words < 64u ||
         prev_gpu_addr == 0u || curr_gpu_addr == 0u || out_gpu_addr == 0u ||
         (prev_gpu_addr & 0x1fffffull) != 0u || (curr_gpu_addr & 0x1fffffull) != 0u ||
         (out_gpu_addr & 0x1fffffull) != 0u ||
         src_w != g_st.chain_w || src_h != g_st.chain_h)
+        return 0;
+
+    if (g_st.active_model == EVO_LSFG_MODEL_40 ? !g_st.chain40 : !g_st.chain31)
         return 0;
 
     if (g_st.last_fmt >= 0 && g_st.last_fmt != fmt)
@@ -600,7 +799,12 @@ uint32_t evo_lsfg_mod_record_gen(uint32_t frame_slot,
     if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS)
         return 0;
 
-    g_st.chain->DispatchGenerationDynamic(lsfg::CommandBuffer(cmd), count, slot, phase, VkExtent2D{src_w, src_h});
+    if (g_st.active_model == EVO_LSFG_MODEL_40) {
+        const bool run_motion = !(g_st.v40_motion_valid && g_st.v40_motion_count == count);
+        g_st.chain40->DispatchGenerationDynamic(lsfg::CommandBuffer(cmd), count, slot, phase, run_motion);
+    } else {
+        g_st.chain31->DispatchGenerationDynamic(lsfg::CommandBuffer(cmd), count, slot, phase, VkExtent2D{src_w, src_h});
+    }
 
     if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
         return 0;
@@ -610,12 +814,23 @@ uint32_t evo_lsfg_mod_record_gen(uint32_t frame_slot,
         set_error("ps5vk_ps5_build_inline failed for generation passes");
         return 0;
     }
+
+    if (g_st.active_model == EVO_LSFG_MODEL_40) {
+        g_st.v40_motion_valid = true;
+        g_st.v40_motion_count = count;
+    }
     return dwords;
 }
 
 int evo_lsfg_mod_can_generate(void)
 {
-    return (g_st.initialized && g_st.chain && g_st.can_generate) ? 1 : 0;
+    if (!g_st.initialized || !g_st.can_generate)
+        return 0;
+    if (g_st.active_model == EVO_LSFG_MODEL_40)
+        return g_st.chain40 ? 1 : 0;
+    if (g_st.active_model == EVO_LSFG_MODEL_31)
+        return g_st.chain31 ? 1 : 0;
+    return 0;
 }
 
 const char *evo_lsfg_mod_last_error(void)
@@ -626,11 +841,17 @@ const char *evo_lsfg_mod_last_error(void)
 void evo_lsfg_mod_shutdown(void)
 {
     destroy_chain();
-    g_st.pipelines.reset();
+    g_st.pipelines31.reset();
+    g_st.pipelines40.reset();
     g_st.dummy_frame[0] = {};
     g_st.dummy_frame[1] = {};
     g_st.dummy_out = {};
-    g_st.shaders.reset();
+    g_st.dummy_copy = {};
+    g_st.shaders31.reset();
+    g_st.shaders40.reset();
+    g_st.v40_available = false;
+    g_st.formats40 = {};
+    g_st.dll_caps = 0;
     if (g_st.cmd_pool != VK_NULL_HANDLE && g_st.device != VK_NULL_HANDLE) {
         vkDestroyCommandPool(g_st.device, g_st.cmd_pool, nullptr);
         g_st.cmd_pool = VK_NULL_HANDLE;
