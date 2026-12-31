@@ -387,6 +387,15 @@ static void test_mock_server_propfind_and_302_strip(void) {
               "resolved local URL must not contain credentials");
     WD_ASSERT(std::strstr(resolvedHdrs, "Authorization: Basic ") == resolvedHdrs,
               "direct WebDAV stream must keep Basic Auth header");
+    int64_t hintSize = -1;
+    int hintSeek = -1;
+    int hintLocal = -1;
+    WD_ASSERT(evo_webdav_take_probe_hint(resolvedUrl, &hintSize, &hintSeek, &hintLocal) == 1,
+              "probe hint missing after direct resolve");
+    WD_ASSERT(hintSize == 1024 && hintSeek == 1 && hintLocal == 1,
+              "direct probe hint metadata mismatch");
+    WD_ASSERT(evo_webdav_take_probe_hint(resolvedUrl, &hintSize, &hintSeek, &hintLocal) == 0,
+              "probe hint should be single-consume");
 
     std::string cloudWebdav = evo::buildWebDavMediaUrl(okShare, "/dav/cloud.mkv");
     WD_ASSERT(evo_webdav_resolve_stream(cloudWebdav.c_str(), resolvedUrl, sizeof(resolvedUrl),
@@ -397,6 +406,11 @@ static void test_mock_server_propfind_and_302_strip(void) {
     WD_ASSERT(resolvedHdrs[0] == '\0',
               "302 cross-origin stream MUST strip Authorization header");
     WD_ASSERT(cdn.cdnSawAuthHeader.load() == 0, "CDN received Authorization during HEAD probe!");
+    hintSize = -1; hintSeek = -1; hintLocal = -1;
+    WD_ASSERT(evo_webdav_take_probe_hint(resolvedUrl, &hintSize, &hintSeek, &hintLocal) == 1,
+              "probe hint missing after 302 CDN resolve");
+    WD_ASSERT(hintSize == 18 && hintSeek == 1 && hintLocal == 1,
+              "302 CDN probe hint metadata mismatch");
 
     stopMockServer(dav);
     stopMockServer(cdn);

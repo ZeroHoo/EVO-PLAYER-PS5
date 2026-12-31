@@ -7,6 +7,9 @@
 #include <ctype.h>
 #include <errno.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +18,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef NO_OPENSSL
@@ -23,6 +27,60 @@
 
 #define WEBDAV_MAX_REDIRECTS 5
 #define WEBDAV_PROBE_TIMEOUT_SEC 5
+#define WEBDAV_HINT_TTL_MS 15000LL
+
+typedef struct {
+    char    url[2048];
+    int64_t size;
+    int     accept_ranges; /* 1 = bytes, 0 = none, -1 = unknown */
+    int     is_local;      /* 1 = LAN/loopback host, 0 = WAN/CDN */
+    int64_t recorded_ms;
+} wd_probe_hint_t;
+
+static pthread_mutex_t g_wd_hint_mu = PTHREAD_MUTEX_INITIALIZER;
+static wd_probe_hint_t g_wd_hint = { "", -1, -1, 0, 0 };
+
+static int64_t wd_mono_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static int wd_host_is_local(const char *host)
+{
+    if (!host || !host[0])
+        return 0;
+    if (strcasecmp(host, "localhost") == 0)
+        return 1;
+    const size_t len = strlen(host);
+    if (len > 6 && strcasecmp(host + len - 6, ".local") == 0)
+        return 1;
+    if (strncmp(host, "127.", 4) == 0 ||
+        strncmp(host, "10.", 3) == 0 ||
+        strncmp(host, "192.168.", 8) == 0)
+        return 1;
+    if (strncmp(host, "172.", 4) == 0) {
+        char *end = NULL;
+        long second = strtol(host + 4, &end, 10);
+        if (end && *end == '.' && second >= 16 && second <= 31)
+            return 1;
+    }
+    return 0;
+}
+
+static int wd_contains_ci(const char *s, size_t len, const char *needle)
+{
+    const size_t nlen = strlen(needle);
+    if (nlen == 0 || len < nlen)
+        return 0;
+    for (size_t i = 0; i + nlen <= len; ++i) {
+        if (strncasecmp(s + i, needle, nlen) == 0)
+            return 1;
+    }
+    return 0;
+}
 
 int evo_webdav_is_url(const char *url)
 {
@@ -186,6 +244,8 @@ static int wd_open_sock(const char *host, int port, int timeout_sec)
             tv.tv_usec = 0;
             setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            int nodelay = 1;
+            setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
             break;
         }
     }
@@ -193,12 +253,23 @@ static int wd_open_sock(const char *host, int port, int timeout_sec)
     return sock;
 }
 
-/* Sends one HEAD (or Range: bytes=0-0 GET) and extracts status + Location header. */
+typedef struct {
+    int     status;
+    int64_t content_length; /* >= 0 when known, else -1 */
+    int     accept_ranges;  /* 1 = bytes, 0 = none, -1 = unknown */
+    char    location[2048];
+} wd_probe_resp_t;
+
+/* Sends one HEAD (or Range: bytes=0-0 GET) and extracts status, Location,
+ * Content-Length / Content-Range, and Accept-Ranges headers. */
 static int wd_probe_once(const wd_url_t *u, const char *method, const char *auth_hdr,
-                         int *out_status, char *out_location, size_t loc_cap)
+                         wd_probe_resp_t *out)
 {
-    if (out_status) *out_status = 0;
-    if (out_location && loc_cap > 0) out_location[0] = '\0';
+    if (out) {
+        memset(out, 0, sizeof(*out));
+        out->content_length = -1;
+        out->accept_ranges = -1;
+    }
 
 #ifdef NO_OPENSSL
     if (u->use_tls) return -1;
@@ -296,25 +367,65 @@ static int wd_probe_once(const wd_url_t *u, const char *method, const char *auth
     char *sp = strchr(resp, ' ');
     if (!sp) return -1;
     int status = atoi(sp + 1);
-    if (out_status) *out_status = status;
+    if (out) {
+        out->status = status;
+        if (status == 206)
+            out->accept_ranges = 1;
+    }
 
-    /* Scan header lines for Location: */
+    int64_t parsed_cl = -1;
+    int64_t parsed_cr_total = -1;
+
+    /* Scan all header lines for Location, Content-Length, Content-Range, Accept-Ranges. */
     char *line = strstr(resp, "\r\n");
     while (line && (!hdr_end || line < hdr_end)) {
         line += 2;
         char *next = strstr(line, "\r\n");
         if (!next || next == line) break;
-        if (strncasecmp(line, "Location:", 9) == 0 && out_location && loc_cap > 0) {
+        if (out && strncasecmp(line, "Location:", 9) == 0 && !out->location[0]) {
             const char *v = line + 9;
             while (v < next && (*v == ' ' || *v == '\t')) v++;
             size_t vlen = (size_t)(next - v);
             while (vlen > 0 && (v[vlen - 1] == ' ' || v[vlen - 1] == '\t')) vlen--;
-            if (vlen >= loc_cap) vlen = loc_cap - 1;
-            memcpy(out_location, v, vlen);
-            out_location[vlen] = '\0';
-            break;
+            if (vlen >= sizeof(out->location)) vlen = sizeof(out->location) - 1;
+            memcpy(out->location, v, vlen);
+            out->location[vlen] = '\0';
+        } else if (out && strncasecmp(line, "Content-Length:", 15) == 0) {
+            const char *v = line + 15;
+            while (v < next && (*v == ' ' || *v == '\t')) v++;
+            if (v < next && isdigit((unsigned char)*v)) {
+                char *end = NULL;
+                long long val = strtoll(v, &end, 10);
+                if (end > v && val >= 0)
+                    parsed_cl = (int64_t)val;
+            }
+        } else if (out && strncasecmp(line, "Content-Range:", 14) == 0) {
+            const char *slash = memchr(line + 14, '/', (size_t)(next - (line + 14)));
+            if (slash && slash + 1 < next && isdigit((unsigned char)slash[1])) {
+                char *end = NULL;
+                long long total = strtoll(slash + 1, &end, 10);
+                if (end > slash + 1 && total > 0) {
+                    parsed_cr_total = (int64_t)total;
+                    out->accept_ranges = 1;
+                }
+            }
+        } else if (out && strncasecmp(line, "Accept-Ranges:", 14) == 0) {
+            const char *v = line + 14;
+            while (v < next && (*v == ' ' || *v == '\t')) v++;
+            size_t vlen = (size_t)(next - v);
+            if (wd_contains_ci(v, vlen, "bytes"))
+                out->accept_ranges = 1;
+            else if (wd_contains_ci(v, vlen, "none") && out->accept_ranges < 0)
+                out->accept_ranges = 0;
         }
         line = next;
+    }
+
+    if (out) {
+        if (parsed_cr_total > 0)
+            out->content_length = parsed_cr_total;
+        else if (status == 200 && parsed_cl >= 0)
+            out->content_length = parsed_cl;
     }
     return 0;
 }
@@ -345,26 +456,27 @@ int evo_webdav_resolve_stream(const char *webdav_url,
 
     wd_url_t cur = origin;
     int keep_auth = (auth_hdr[0] != '\0');
+    int64_t final_size = -1;
+    int final_ranges = -1;
 
     for (int hop = 0; hop < WEBDAV_MAX_REDIRECTS; ++hop) {
-        int status = 0;
-        char loc[2048] = {0};
+        wd_probe_resp_t resp;
         const char *hdr = keep_auth ? auth_hdr : "";
-        if (wd_probe_once(&cur, "HEAD", hdr, &status, loc, sizeof(loc)) != 0) {
+        if (wd_probe_once(&cur, "HEAD", hdr, &resp) != 0) {
             /* Probe failed (e.g. NO_OPENSSL host build or transient timeout):
              * fall back cleanly to the current URL so FFmpeg can attempt open. */
             break;
         }
-        if (status == 405 || status == 501) {
-            if (wd_probe_once(&cur, "GET", hdr, &status, loc, sizeof(loc)) != 0) {
+        if (resp.status == 405 || resp.status == 501) {
+            if (wd_probe_once(&cur, "GET", hdr, &resp) != 0) {
                 break;
             }
         }
 
-        if ((status == 301 || status == 302 || status == 303 ||
-             status == 307 || status == 308) && loc[0]) {
+        if ((resp.status == 301 || resp.status == 302 || resp.status == 303 ||
+             resp.status == 307 || resp.status == 308) && resp.location[0]) {
             wd_url_t next;
-            if (wd_parse_url(loc, &next) == 0) {
+            if (wd_parse_url(resp.location, &next) == 0) {
                 int same_origin = (next.use_tls == origin.use_tls) &&
                                   (next.port == origin.port) &&
                                   (strcasecmp(next.host, origin.host) == 0);
@@ -374,10 +486,15 @@ int evo_webdav_resolve_stream(const char *webdav_url,
                 }
                 cur = next;
                 continue;
-            } else if (loc[0] == '/' && strlen(loc) < sizeof(cur.path)) {
-                snprintf(cur.path, sizeof(cur.path), "%s", loc);
+            } else if (resp.location[0] == '/' && strlen(resp.location) < sizeof(cur.path)) {
+                snprintf(cur.path, sizeof(cur.path), "%s", resp.location);
                 continue;
             }
+        }
+
+        if (resp.status == 200 || resp.status == 206) {
+            final_size = resp.content_length;
+            final_ranges = resp.accept_ranges;
         }
         break;
     }
@@ -390,7 +507,45 @@ int evo_webdav_resolve_stream(const char *webdav_url,
             out_headers[0] = '\0';
         }
     }
-    EVO_LOGI("webdav", "resolved stream -> %s://%s:%d (auth=%d)",
-             cur.use_tls ? "https" : "http", cur.host, cur.port, keep_auth);
+
+    const int is_local = wd_host_is_local(cur.host);
+    pthread_mutex_lock(&g_wd_hint_mu);
+    snprintf(g_wd_hint.url, sizeof(g_wd_hint.url), "%s", out_http_url);
+    g_wd_hint.size = final_size;
+    g_wd_hint.accept_ranges = final_ranges;
+    g_wd_hint.is_local = is_local;
+    g_wd_hint.recorded_ms = wd_mono_ms();
+    pthread_mutex_unlock(&g_wd_hint_mu);
+
+    EVO_LOGI("webdav", "resolved stream -> %s://%s:%d (auth=%d size=%lld ranges=%d local=%d)",
+             cur.use_tls ? "https" : "http", cur.host, cur.port, keep_auth,
+             (long long)final_size, final_ranges, is_local);
     return 0;
+}
+
+int evo_webdav_take_probe_hint(const char *http_url,
+                               int64_t *out_size,
+                               int *out_seekable,
+                               int *out_is_local)
+{
+    if (!http_url || !http_url[0])
+        return 0;
+
+    int hit = 0;
+    const int64_t now = wd_mono_ms();
+    pthread_mutex_lock(&g_wd_hint_mu);
+    if (g_wd_hint.url[0] &&
+        strcmp(g_wd_hint.url, http_url) == 0 &&
+        (now - g_wd_hint.recorded_ms) >= 0 &&
+        (now - g_wd_hint.recorded_ms) <= WEBDAV_HINT_TTL_MS) {
+        if (out_size)     *out_size = g_wd_hint.size;
+        if (out_seekable) *out_seekable = g_wd_hint.accept_ranges;
+        if (out_is_local) *out_is_local = g_wd_hint.is_local;
+        g_wd_hint.url[0] = '\0';
+        g_wd_hint.size = -1;
+        g_wd_hint.accept_ranges = -1;
+        hit = 1;
+    }
+    pthread_mutex_unlock(&g_wd_hint_mu);
+    return hit;
 }

@@ -1861,7 +1861,8 @@ bool PlaybackController::startPlaybackSource(const PlaybackSource& source,
      */
     {
         const bool network_source =
-            filePath.rfind("http://", 0) == 0 || filePath.rfind("https://", 0) == 0;
+            filePath.rfind("http://", 0) == 0 || filePath.rfind("https://", 0) == 0 ||
+            filePath.rfind("webdav://", 0) == 0 || filePath.rfind("webdavs://", 0) == 0; // [WEBDAV]
         double ringSeconds = kRingReadAheadSeconds;
         if (ISettingsService *settings = Application::getInstance().getSettingsService())
             ringSeconds = getNetworkBufferSeconds(settings->getNetworkBuffer());
