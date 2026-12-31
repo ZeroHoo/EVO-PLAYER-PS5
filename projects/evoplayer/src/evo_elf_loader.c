@@ -94,6 +94,7 @@ struct evo_elf_lib {
     uint32_t nsyms;
     const char *strtab;
     uint64_t init, init_array, init_array_sz;
+    uint64_t ctors, ctors_sz;
     int inited;
     evo_elf_lib_t *next;
 };
@@ -320,12 +321,36 @@ evo_elf_lib_t *evo_elf_load(const char *path, const char *name, evo_elf_resolve_
         if (ph[i].memsz > ph[i].filesz)
             memset(lib->base + ph[i].vaddr + ph[i].filesz, 0, ph[i].memsz - ph[i].filesz);
     }
-    /* The dynamic symbol count: the .dynsym section's size. */
+    /* The dynamic symbol count (.dynsym) and any SysV .ctors table
+     * (prospero-clang++ defaults to -fno-use-init-array, emitting C++ global
+     * constructors into .ctors without DT_INIT/DT_INIT_ARRAY when linked
+     * standalone with ld.lld -shared, e.g. libevo_lsfg.so / aco_opcodes). */
     if (eh.shnum && eh.shentsize == sizeof(shdr_t)) {
         sh = (shdr_t *)calloc(eh.shnum, sizeof *sh);
-        if (sh && !read_at(fd, sh, (uint64_t)eh.shnum * sizeof *sh, eh.shoff))
-            for (int i = 0; i < eh.shnum; i++)
-                if (sh[i].type == SHT_DYNSYM) lib->nsyms = (uint32_t)(sh[i].size / sizeof(sym_t));
+        if (sh && !read_at(fd, sh, (uint64_t)eh.shnum * sizeof *sh, eh.shoff)) {
+            char *shstr = NULL;
+            uint64_t shstr_sz = 0;
+            if (eh.shstrndx < eh.shnum && sh[eh.shstrndx].size > 0 && sh[eh.shstrndx].size <= (1u << 20)) {
+                shstr_sz = sh[eh.shstrndx].size;
+                shstr = (char *)calloc((size_t)shstr_sz + 1u, 1u);
+                if (shstr && read_at(fd, shstr, shstr_sz, sh[eh.shstrndx].offset) != 0) {
+                    free(shstr);
+                    shstr = NULL;
+                    shstr_sz = 0;
+                }
+            }
+            for (int i = 0; i < eh.shnum; i++) {
+                if (sh[i].type == SHT_DYNSYM)
+                    lib->nsyms = (uint32_t)(sh[i].size / sizeof(sym_t));
+                if (shstr && sh[i].name < shstr_sz && !strcmp(shstr + sh[i].name, ".ctors") &&
+                    sh[i].addr && sh[i].size >= sizeof(uint64_t) &&
+                    sh[i].addr + sh[i].size <= lib->span) {
+                    lib->ctors = sh[i].addr;
+                    lib->ctors_sz = sh[i].size;
+                }
+            }
+            free(shstr);
+        }
     }
     close(fd);
     fd = -1;
@@ -420,10 +445,31 @@ void evo_elf_run_init(evo_elf_lib_t *lib)
     if (!lib || lib->inited) return;
     lib->inited = 1;
     const long long t0 = now_ms();
-    if (lib->init) ((void (*)(void))(lib->base + lib->init))();
-    const uint64_t n = lib->init_array_sz / sizeof(uint64_t);
-    const uint64_t *fn = (const uint64_t *)(lib->base + lib->init_array);
-    for (uint64_t i = 0; i < n; i++)
-        if (fn[i] && fn[i] != (uint64_t)-1) ((void (*)(void))fn[i])();
-    EVO_LOGI("elf", "%s: %llu initialisers ran in %lld ms", lib->name, (unsigned long long)n, now_ms() - t0);
+    uint64_t ran = 0;
+    if (lib->init) {
+        ((void (*)(void))(lib->base + lib->init))();
+        ran++;
+    }
+    if (!lib->init && lib->ctors_sz && lib->ctors != lib->init_array) {
+        const uint64_t n_ctors = lib->ctors_sz / sizeof(uint64_t);
+        const uint64_t *cfn = (const uint64_t *)(lib->base + lib->ctors);
+        for (uint64_t i = n_ctors; i > 0; i--) {
+            const uint64_t fp = cfn[i - 1];
+            if (fp && fp != (uint64_t)-1) {
+                ((void (*)(void))fp)();
+                ran++;
+            }
+        }
+    }
+    if (lib->init_array_sz) {
+        const uint64_t n = lib->init_array_sz / sizeof(uint64_t);
+        const uint64_t *fn = (const uint64_t *)(lib->base + lib->init_array);
+        for (uint64_t i = 0; i < n; i++) {
+            if (fn[i] && fn[i] != (uint64_t)-1) {
+                ((void (*)(void))fn[i])();
+                ran++;
+            }
+        }
+    }
+    EVO_LOGI("elf", "%s: %llu initialisers ran in %lld ms", lib->name, (unsigned long long)ran, now_ms() - t0);
 }

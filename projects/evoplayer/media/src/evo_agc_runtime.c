@@ -4926,6 +4926,15 @@ static int agc_interp_lsfg_shared(int slot_idx, const agc_interp_plan_t *ipl)
         g_agc_dev.interp.me_done = 0;
         return -1;
     }
+    static int s_logged_lsfg_shared;
+    if (!s_logged_lsfg_shared) {
+        s_logged_lsfg_shared = 1;
+        evo_boot_log("agc interp lsfg shared: slot=%u src=s%d@%llx %ux%u fmt=%d dwords=%u/%u marker=%p val=%u bar=%d",
+                     g_agc_dev.current_slot, slot_idx, (unsigned long long)curr.addr,
+                     ipl->src_w, ipl->src_h, ipl->rt_fmt, dwords, remain,
+                     (void *)g_agc_dev.interp.lsfg_marker, mv, g_agc_dev.up.bar_state);
+        evo_boot_log_flush();
+    }
     g_agc_dev.current_cb.up += dwords;
     agc_lsfg_post_barrier(mv);
     return 0;
@@ -4983,6 +4992,18 @@ static int agc_interp_lsfg_gen_and_present(const agc_interp_plan_t *ipl,
         if (out_slot)
             *out_slot = g_agc_dev.interp.resident_slot_b;
         return agc_interp_present_single(g_agc_dev.interp.resident_slot_b, ipl, upl);
+    }
+    static int s_logged_lsfg_gen;
+    if (!s_logged_lsfg_gen) {
+        s_logged_lsfg_gen = 1;
+        evo_boot_log("agc interp lsfg gen: slot=%u A=s%d@%llx B=s%d@%llx out=s%d@%llx %ux%u fmt=%d phase=%.3f dwords=%u/%u marker=%p val=%u",
+                     g_agc_dev.current_slot,
+                     g_agc_dev.interp.resident_slot_a, (unsigned long long)surf_a.addr,
+                     g_agc_dev.interp.resident_slot_b, (unsigned long long)surf_b.addr,
+                     UP_SLOT_INTERP_LSFG_OUT, (unsigned long long)surf_out.addr,
+                     ipl->src_w, ipl->src_h, ipl->rt_fmt, (double)ipl->phase,
+                     dwords, remain, (void *)g_agc_dev.interp.lsfg_marker, mv);
+        evo_boot_log_flush();
     }
     g_agc_dev.current_cb.up += dwords;
     agc_lsfg_post_barrier(mv);

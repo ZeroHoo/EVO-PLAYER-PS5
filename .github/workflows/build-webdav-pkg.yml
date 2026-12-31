@@ -50,7 +50,7 @@ jobs:
           docker compose run --rm ps5-dev ./tests/run_tests.sh
 
       - name: Build & sign PS5 .pkg and .ffpfsc
-        run: docker compose run --rm ps5-dev ./scripts/package-app.sh --pkg --ffpfsc
+        run: docker compose run --rm ps5-dev ./scripts/package-app.sh --clean --pkg --ffpfsc
 
       - name: Prepare versioned release artifacts
         id: meta

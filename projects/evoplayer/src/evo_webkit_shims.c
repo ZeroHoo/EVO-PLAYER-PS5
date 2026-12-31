@@ -229,7 +229,12 @@ static int is_crash_signal(int sig)
 int evo_wk_sigaction(int sig, const struct sigaction *act, struct sigaction *old)
 {
     if (act && is_crash_signal(sig)) {
-        EVO_LOGI("webkit", "the engine's handler for signal %d was not installed (EVO's crash handler stays)", sig);
+        static uint64_t s_logged_mask;
+        const uint64_t bit = (sig >= 0 && sig < 64) ? (1ULL << sig) : 0ULL;
+        if (!bit || !(s_logged_mask & bit)) {
+            s_logged_mask |= bit;
+            EVO_LOGI("webkit", "the engine's handler for signal %d was not installed (EVO's crash handler stays)", sig);
+        }
         if (old) memset(old, 0, sizeof *old);
         return 0;
     }
@@ -239,7 +244,12 @@ int evo_wk_sigaction(int sig, const struct sigaction *act, struct sigaction *old
 void (*evo_wk_signal(int sig, void (*handler)(int)))(int)
 {
     if (is_crash_signal(sig)) {
-        EVO_LOGI("webkit", "the engine's signal(%d) was not installed (EVO's crash handler stays)", sig);
+        static uint64_t s_logged_mask;
+        const uint64_t bit = (sig >= 0 && sig < 64) ? (1ULL << sig) : 0ULL;
+        if (!bit || !(s_logged_mask & bit)) {
+            s_logged_mask |= bit;
+            EVO_LOGI("webkit", "the engine's signal(%d) was not installed (EVO's crash handler stays)", sig);
+        }
         return SIG_DFL;
     }
     return signal(sig, handler);

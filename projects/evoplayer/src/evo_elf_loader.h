@@ -36,7 +36,7 @@ typedef struct {
 evo_elf_lib_t *evo_elf_load(const char *path, const char *name, evo_elf_resolve_fn resolve,
                             evo_elf_stats_t *stats, char *err, int err_cap);
 
-/* Runs DT_INIT and DT_INIT_ARRAY (once). */
+/* Runs DT_INIT, SysV .ctors (when DT_INIT is absent), and DT_INIT_ARRAY (once). */
 void evo_elf_run_init(evo_elf_lib_t *lib);
 
 /* An exported symbol of lib, or of any loaded library when lib is NULL. */
