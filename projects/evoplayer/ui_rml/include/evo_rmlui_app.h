@@ -51,6 +51,7 @@ struct EvoPlaybackState {
     bool chrome_hidden = false;  // render only the caption, hide the OSD chrome
     int fps = 0;                 // #81: dev FPS pill
     bool debug_overlay = false;
+    std::string lsfg_hud;        // LSFG 3.1 performance pill ("LSFG 30->60 fps | 3.0 ms")
     bool music_mode = false;     // #81: NOW PLAYING visualiser
     std::string music_codec;
 
@@ -77,6 +78,7 @@ struct EvoPlaybackState {
                subtitle2_background == o.subtitle2_background &&
                subtitle_style == o.subtitle_style &&
                fps == o.fps && debug_overlay == o.debug_overlay &&
+               lsfg_hud == o.lsfg_hud &&
                music_mode == o.music_mode && music_codec == o.music_codec;
     }
     bool operator!=(const EvoPlaybackState& o) const { return !(*this == o); }

@@ -467,6 +467,7 @@ void evo_rmlui_update_playback_params(const evo_playback_osd_params_t* p) {
     state.chrome_hidden = (p->chrome_hidden != 0);
     state.fps = p->fps;
     state.debug_overlay = (p->debug_overlay != 0);
+    state.lsfg_hud = p->lsfg_hud ? p->lsfg_hud : "";
     state.music_mode = (p->music_mode != 0);
     state.music_codec = p->music_codec ? p->music_codec : "";
 

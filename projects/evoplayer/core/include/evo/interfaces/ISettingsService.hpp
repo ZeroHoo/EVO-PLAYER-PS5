@@ -105,6 +105,10 @@ public:
     virtual void setMotionModel(MotionModel model) = 0;
     virtual const char* getMotionModelName(MotionModel model) const = 0;
 
+    /* Compact LSFG 3.1 telemetry pill (source->output fps & GPU ms). */
+    virtual bool isLsfgOverlayEnabled() const = 0;
+    virtual void setLsfgOverlayEnabled(bool enabled) = 0;
+
     virtual DeepBlacks getDeepBlacks() const = 0;
     virtual void setDeepBlacks(DeepBlacks mode) = 0;
     virtual const char* getDeepBlacksName(DeepBlacks mode) const = 0;

@@ -414,6 +414,9 @@ void        evo_agc_motion_smoothing_set_source_fps(double fps);
 const char *evo_agc_motion_smoothing_label(void);
 int         evo_agc_motion_smoothing_take_downgrade(void);
 int         evo_agc_motion_smoothing_is_active(void);
+int         evo_agc_motion_smoothing_is_lsfg(void);
+uint32_t    evo_agc_motion_smoothing_gpu_us(void);
+int         evo_agc_motion_smoothing_output_fps(void);
 void        evo_agc_motion_smoothing_reset(void);
 
 /*

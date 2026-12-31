@@ -16,6 +16,7 @@
 #include "../lsfg/evo_lsfg_module.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -60,6 +61,7 @@ static struct {
 
 static long long g_lsfg_last_probe_ms = -10000;
 static int       g_lsfg_probe_cached = 0;
+static char      g_lsfg_cached_dll_path[256];
 
 static void lsfg_log_cb(int level, const char *msg)
 {
@@ -148,22 +150,39 @@ static int resolve_lossless_dll_path(char *out, size_t out_size)
 
 int evo_lsfg_dll_available(void)
 {
+    /* Once loaded and initialized, Lossless.dll is already parsed into memory
+     * and libevo_lsfg.so is resident; skip periodic stat/opendir probes. */
+    if (g_lsfg.inited)
+        return 1;
+
     const long long now = lsfg_mono_ms();
     if (now - g_lsfg_last_probe_ms < 2000LL)
         return g_lsfg_probe_cached;
     g_lsfg_last_probe_ms = now;
 
     if (!file_exists_regular(EVO_LSFG_SO_PATH)) {
+        g_lsfg_cached_dll_path[0] = '\0';
         g_lsfg_probe_cached = 0;
         return 0;
     }
-    g_lsfg_probe_cached = resolve_lossless_dll_path(NULL, 0);
+
+    /* Fast path: if a previous scan already located Lossless.dll, just stat
+     * that exact path instead of re-opening directories every 2 seconds. */
+    if (g_lsfg_cached_dll_path[0] && file_exists_regular(g_lsfg_cached_dll_path)) {
+        g_lsfg_probe_cached = 1;
+        return 1;
+    }
+
+    g_lsfg_cached_dll_path[0] = '\0';
+    g_lsfg_probe_cached = resolve_lossless_dll_path(
+        g_lsfg_cached_dll_path, sizeof(g_lsfg_cached_dll_path));
     return g_lsfg_probe_cached;
 }
 
 void evo_lsfg_clear_failure(void)
 {
     g_lsfg.failed = 0;
+    g_lsfg_cached_dll_path[0] = '\0';
     g_lsfg_last_probe_ms = -10000;
 }
 
@@ -180,11 +199,18 @@ int evo_lsfg_init(void)
     }
 
     char dll_path[256] = "";
-    if (!resolve_lossless_dll_path(dll_path, sizeof(dll_path))) {
+    if (g_lsfg_cached_dll_path[0] && file_exists_regular(g_lsfg_cached_dll_path)) {
+        snprintf(dll_path, sizeof(dll_path), "%s", g_lsfg_cached_dll_path);
+    } else if (!resolve_lossless_dll_path(dll_path, sizeof(dll_path))) {
+        g_lsfg_cached_dll_path[0] = '\0';
         g_lsfg_probe_cached = 0;
         g_lsfg_last_probe_ms = lsfg_mono_ms();
         snprintf(g_lsfg.err, sizeof(g_lsfg.err), "Lossless.dll not present");
         return -1;
+    } else {
+        snprintf(g_lsfg_cached_dll_path, sizeof(g_lsfg_cached_dll_path), "%s", dll_path);
+        g_lsfg_probe_cached = 1;
+        g_lsfg_last_probe_ms = lsfg_mono_ms();
     }
 
     /* Prepare writable LSFG directory via sceKernelMkdir (evo_mkdir) in active data root. */
@@ -192,6 +218,16 @@ int evo_lsfg_init(void)
     char lsfg_dir[256];
     snprintf(lsfg_dir, sizeof(lsfg_dir), "%s", evo_data_path("lsfg"));
     (void)evo_mkdir(lsfg_dir);
+
+    /* Enable ps5vk on-disk ISA shader cache so LsfgPipelines skips LLPC
+     * recompilation on subsequent sessions (default /app0/ps5vk-shader-cache
+     * is on read-only app0). */
+    char vkcache_dir[256];
+    snprintf(vkcache_dir, sizeof(vkcache_dir), "%s/vkcache", lsfg_dir);
+    if (evo_mkdir(vkcache_dir) == 0) {
+        setenv("PS5VK_SHADER_CACHE_DIR", vkcache_dir, 1);
+        EVO_LOGI("lsfg", "ps5vk shader cache dir: %s", vkcache_dir);
+    }
 
     char cache_path[256];
     snprintf(cache_path, sizeof(cache_path), "%s/lsfg-spirv.bin", lsfg_dir);

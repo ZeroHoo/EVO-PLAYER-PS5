@@ -177,6 +177,8 @@ void OsdScreen::set(const evo_playback_osd_params_t &p)
     scrub_chapter_title_ = str(p.scrub_chapter_title);
     ends_at_ = str(p.ends_at);
     remaining_ = str(p.remaining);
+    lsfg_hud_ = str(p.lsfg_hud);
+    raw_.lsfg_hud = nullptr;
     chapter_starts_.clear();
     for (int i = 0; p.chapter_starts && i < p.chapter_count && i < 128; ++i)
         chapter_starts_.push_back(p.chapter_starts[i]);
@@ -703,6 +705,16 @@ void OsdScreen::draw(DrawList &list, const Context &ctx) const
         const Rect chip{1920 - 180, 40, 140, 40};
         list.rounded_rect(chip, 20, kBlack.with_alpha(0.6f));
         ui::text(list, fonts.mono, fps, chip.cx(), chip.y + 28, 20, ctx.palette.accent, Align::center);
+    }
+    if (!lsfg_hud_.empty())
+    {
+        const float w = std::max(220.0f, fonts.mono.measure(lsfg_hud_, 20) + 32.0f);
+        const float right = raw_.debug_overlay ? (1920.0f - 192.0f) : (1920.0f - 40.0f);
+        const Rect chip{right - w, 40.0f, w, 40.0f};
+        list.bordered_rect(chip, 20.0f, kBlack.with_alpha(0.68f), 1.5f,
+                           ctx.palette.accent.with_alpha(0.55f));
+        ui::text(list, fonts.mono, lsfg_hud_, chip.cx(), chip.y + 28.0f, 20.0f,
+                 ctx.palette.accent, Align::center);
     }
 }
 

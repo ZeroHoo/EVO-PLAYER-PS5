@@ -20,10 +20,23 @@ class LsfgShaders;
 constexpr size_t LSFG_GAMMA_STAGES = 5;
 constexpr size_t LSFG_GAMMA_TEMPS = 3;
 
+class LsfgGammaPasses {
+public:
+    LsfgGammaPasses() = default;
+    LsfgGammaPasses(const Device& device, const LsfgShaders& shaders);
+
+    [[nodiscard]] const LsfgPass& Get(size_t stage) const {
+        return passes[stage];
+    }
+
+private:
+    std::array<LsfgPass, LSFG_GAMMA_STAGES> passes;
+};
+
 class LsfgGamma {
 public:
     LsfgGamma() = default;
-    LsfgGamma(const Device& device, const LsfgShaders& shaders,
+    LsfgGamma(const Device& device, const LsfgGammaPasses& passes_,
               LsfgResources& resources, DescriptorPool& descriptor_pool,
               LsfgImageHistory& inputs, LsfgImage& flow_input, LsfgImage* previous);
 
@@ -39,11 +52,11 @@ private:
         std::array<VkDescriptorSet, LSFG_GAMMA_STAGES - 1> descriptor_sets{};
     };
 
+    const LsfgGammaPasses* passes{};
     LsfgImageHistory* inputs{};
     LsfgImage* flow_input{};
     LsfgImage* previous{};
 
-    std::array<LsfgPass, LSFG_GAMMA_STAGES> passes;
     std::array<Generation, LSFG_GENERATION_SLOTS> generations{};
     DescriptorSets owned_sets;
 

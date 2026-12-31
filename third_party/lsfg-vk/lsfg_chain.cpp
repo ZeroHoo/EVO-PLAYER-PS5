@@ -28,10 +28,20 @@ constexpr size_t FIRST_DELTA_LEVEL = 4;
 
 } // Anonymous namespace
 
+LsfgPipelines::LsfgPipelines(const Device& device, const LsfgShaders& shaders)
+    : mipmaps(LsfgMipmaps::CreatePass(device, shaders)),
+      alpha(device, shaders),
+      beta(device, shaders),
+      gamma(device, shaders),
+      delta(device, shaders),
+      generate(LsfgGenerate::CreatePass(device, shaders)) {}
+
 LsfgChain::LsfgChain(const Device& device,
                      const LsfgShaders& shaders, VkExtent2D extent, VkFormat format,
                      f32 flow_scale)
-    : resources{device, flow_scale},
+    : owned_pipelines{std::make_unique<LsfgPipelines>(device, shaders)},
+      pipelines{owned_pipelines.get()},
+      resources{device, flow_scale},
       descriptor_pool{CreateLsfgDescriptorPool(
           device, FIXED_DESCRIPTOR_SETS +
                       DESCRIPTOR_SETS_PER_SLOT * static_cast<u32>(LSFG_GENERATION_SLOTS))} {
@@ -46,21 +56,20 @@ LsfgChain::LsfgChain(const Device& device,
                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     LsfgDescriptorWriter::SetNullView(null_image.View());
 
-    mipmaps = LsfgMipmaps(device, shaders, resources, descriptor_pool, frames,
+    mipmaps = LsfgMipmaps(device, pipelines->mipmaps, resources, descriptor_pool, frames,
                           flow_scale);
 
-    alpha_passes = LsfgAlphaPasses(device, shaders);
     for (size_t i = 0; i < LSFG_MIP_LEVELS; ++i) {
-        alpha[i] = LsfgAlpha(device, alpha_passes, resources, descriptor_pool,
+        alpha[i] = LsfgAlpha(device, pipelines->alpha, resources, descriptor_pool,
                              mipmaps.Output(i));
     }
 
-    beta = LsfgBeta(device, shaders, resources, descriptor_pool,
+    beta = LsfgBeta(device, pipelines->beta, resources, descriptor_pool,
                     alpha[0].Outputs());
 
     for (size_t i = 0; i < LSFG_MIP_LEVELS; ++i) {
         const size_t level = LSFG_MIP_LEVELS - 1 - i;
-        gamma[i] = LsfgGamma(device, shaders, resources, descriptor_pool,
+        gamma[i] = LsfgGamma(device, pipelines->gamma, resources, descriptor_pool,
                              alpha[level].Outputs(),
                              beta.Output(std::min(level, LSFG_BETA_OUTPUTS - 1)),
                              i == 0 ? nullptr : &gamma[i - 1].Output());
@@ -71,13 +80,14 @@ LsfgChain::LsfgChain(const Device& device,
 
         const size_t index = i - FIRST_DELTA_LEVEL;
         delta[index] = LsfgDelta(
-            device, shaders, resources, descriptor_pool, alpha[level].Outputs(),
+            device, pipelines->gamma.Get(0), pipelines->delta, resources, descriptor_pool,
+            alpha[level].Outputs(),
             beta.Output(level), i == FIRST_DELTA_LEVEL ? nullptr : &gamma[i - 1].Output(),
             i == FIRST_DELTA_LEVEL ? nullptr : &delta[index - 1].Output1(),
             i == FIRST_DELTA_LEVEL ? nullptr : &delta[index - 1].Output2());
     }
 
-    generate = LsfgGenerate(device, shaders, resources, descriptor_pool, frames,
+    generate = LsfgGenerate(device, pipelines->generate, resources, descriptor_pool, frames,
                             gamma[LSFG_MIP_LEVELS - 1].Output(),
                             delta[LSFG_DELTA_INSTANCES - 1].Output1(),
                             delta[LSFG_DELTA_INSTANCES - 1].Output2());
@@ -85,10 +95,11 @@ LsfgChain::LsfgChain(const Device& device,
 }
 
 LsfgChain::LsfgChain(const Device& device,
-                     const LsfgShaders& shaders, VkExtent2D extent, VkFormat format,
+                     const LsfgPipelines& pipelines_, VkExtent2D extent, VkFormat format,
                      f32 flow_scale, VkImageView frame_view_0, VkImageView frame_view_1,
                      VkImageView output_view)
-    : resources{device, flow_scale},
+    : pipelines{&pipelines_},
+      resources{device, flow_scale},
       descriptor_pool{CreateLsfgDescriptorPool(
           device, FIXED_DESCRIPTOR_SETS +
                       DESCRIPTOR_SETS_PER_SLOT * static_cast<u32>(LSFG_GENERATION_SLOTS))} {
@@ -112,21 +123,20 @@ LsfgChain::LsfgChain(const Device& device,
 #endif
     LsfgDescriptorWriter::SetNullView(null_image.View());
 
-    mipmaps = LsfgMipmaps(device, shaders, resources, descriptor_pool, frames,
+    mipmaps = LsfgMipmaps(device, pipelines->mipmaps, resources, descriptor_pool, frames,
                           flow_scale);
 
-    alpha_passes = LsfgAlphaPasses(device, shaders);
     for (size_t i = 0; i < LSFG_MIP_LEVELS; ++i) {
-        alpha[i] = LsfgAlpha(device, alpha_passes, resources, descriptor_pool,
+        alpha[i] = LsfgAlpha(device, pipelines->alpha, resources, descriptor_pool,
                              mipmaps.Output(i));
     }
 
-    beta = LsfgBeta(device, shaders, resources, descriptor_pool,
+    beta = LsfgBeta(device, pipelines->beta, resources, descriptor_pool,
                     alpha[0].Outputs());
 
     for (size_t i = 0; i < LSFG_MIP_LEVELS; ++i) {
         const size_t level = LSFG_MIP_LEVELS - 1 - i;
-        gamma[i] = LsfgGamma(device, shaders, resources, descriptor_pool,
+        gamma[i] = LsfgGamma(device, pipelines->gamma, resources, descriptor_pool,
                              alpha[level].Outputs(),
                              beta.Output(std::min(level, LSFG_BETA_OUTPUTS - 1)),
                              i == 0 ? nullptr : &gamma[i - 1].Output());
@@ -137,13 +147,14 @@ LsfgChain::LsfgChain(const Device& device,
 
         const size_t index = i - FIRST_DELTA_LEVEL;
         delta[index] = LsfgDelta(
-            device, shaders, resources, descriptor_pool, alpha[level].Outputs(),
+            device, pipelines->gamma.Get(0), pipelines->delta, resources, descriptor_pool,
+            alpha[level].Outputs(),
             beta.Output(level), i == FIRST_DELTA_LEVEL ? nullptr : &gamma[i - 1].Output(),
             i == FIRST_DELTA_LEVEL ? nullptr : &delta[index - 1].Output1(),
             i == FIRST_DELTA_LEVEL ? nullptr : &delta[index - 1].Output2());
     }
 
-    generate = LsfgGenerate(device, shaders, resources, descriptor_pool, frames,
+    generate = LsfgGenerate(device, pipelines->generate, resources, descriptor_pool, frames,
                             gamma[LSFG_MIP_LEVELS - 1].Output(),
                             delta[LSFG_DELTA_INSTANCES - 1].Output1(),
                             delta[LSFG_DELTA_INSTANCES - 1].Output2());
@@ -191,7 +202,7 @@ void LsfgChain::DispatchShared(CommandBuffer cmdbuf, u64 frame_count, bool run_b
         }
         barriers.Build();
 
-        alpha_passes.Get(stage).BindPipeline(cmdbuf);
+        pipelines->alpha.Get(stage).BindPipeline(cmdbuf);
         for (auto& level : alpha) {
             level.DispatchStage(cmdbuf, frame_count, stage);
         }

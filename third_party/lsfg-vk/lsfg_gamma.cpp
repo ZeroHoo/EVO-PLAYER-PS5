@@ -25,11 +25,7 @@ constexpr u32 DISPATCH_TILE_SHIFT = 3;
 
 } // Anonymous namespace
 
-LsfgGamma::LsfgGamma(const Device& device,
-                     const LsfgShaders& shaders, LsfgResources& resources,
-                     DescriptorPool& descriptor_pool, LsfgImageHistory& inputs_,
-                     LsfgImage& flow_input_, LsfgImage* previous_)
-    : inputs{&inputs_}, flow_input{&flow_input_}, previous{previous_} {
+LsfgGammaPasses::LsfgGammaPasses(const Device& device, const LsfgShaders& shaders) {
     using namespace PerformanceShader;
 
     passes[0] = LsfgPass(device, shaders, GAMMA[0],
@@ -54,7 +50,13 @@ LsfgGamma::LsfgGamma(const Device& device,
                           {2, VK_DESCRIPTOR_TYPE_SAMPLER},
                           {4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                           {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+}
 
+LsfgGamma::LsfgGamma(const Device& device,
+                     const LsfgGammaPasses& passes_, LsfgResources& resources,
+                     DescriptorPool& descriptor_pool, LsfgImageHistory& inputs_,
+                     LsfgImage& flow_input_, LsfgImage* previous_)
+    : passes{&passes_}, inputs{&inputs_}, flow_input{&flow_input_}, previous{previous_} {
     const VkExtent2D extent = (*inputs)[0][0].Extent();
     for (auto& image : temp1) {
         image = LsfgImage(device, extent);
@@ -67,10 +69,10 @@ LsfgGamma::LsfgGamma(const Device& device,
     std::vector<VkDescriptorSetLayout> layouts;
     for (size_t slot = 0; slot < LSFG_GENERATION_SLOTS; ++slot) {
         for (size_t i = 0; i < LSFG_HISTORY_SLOTS; ++i) {
-            layouts.push_back(passes[0].SetLayout());
+            layouts.push_back(passes->Get(0).SetLayout());
         }
         for (size_t i = 1; i < LSFG_GAMMA_STAGES; ++i) {
-            layouts.push_back(passes[i].SetLayout());
+            layouts.push_back(passes->Get(i).SetLayout());
         }
     }
     owned_sets = AllocateDescriptorSets(device, *descriptor_pool, layouts);
@@ -150,11 +152,11 @@ void LsfgGamma::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .WriteToRead(previous)
         .ReadToWriteAll(temp1)
         .Build();
-    passes[0].Bind(cmdbuf, pass.first_descriptor_sets[history]);
+    passes->Get(0).Bind(cmdbuf, pass.first_descriptor_sets[history]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf).WriteToReadAll(temp1).ReadToWriteAll(temp2).Build();
-    passes[1].Bind(cmdbuf, pass.descriptor_sets[0]);
+    passes->Get(1).Bind(cmdbuf, pass.descriptor_sets[0]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -162,7 +164,7 @@ void LsfgGamma::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .ReadToWrite(temp1[0])
         .ReadToWrite(temp1[1])
         .Build();
-    passes[2].Bind(cmdbuf, pass.descriptor_sets[1]);
+    passes->Get(2).Bind(cmdbuf, pass.descriptor_sets[1]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -170,7 +172,7 @@ void LsfgGamma::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .WriteToRead(temp1[1])
         .ReadToWriteAll(temp2)
         .Build();
-    passes[3].Bind(cmdbuf, pass.descriptor_sets[2]);
+    passes->Get(3).Bind(cmdbuf, pass.descriptor_sets[2]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -179,7 +181,7 @@ void LsfgGamma::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .WriteToRead(*flow_input)
         .ReadToWrite(out_image)
         .Build();
-    passes[4].Bind(cmdbuf, pass.descriptor_sets[3]);
+    passes->Get(4).Bind(cmdbuf, pass.descriptor_sets[3]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 }
 

@@ -103,6 +103,7 @@ enum class SettingKey : int {
     /* EXPERIMENTAL */
     MotionSmoothing,
     MotionModel,
+    LsfgOverlay,
     MatchVideoRate,
     DeepBlacks,
     WebBrowser,
@@ -154,6 +155,8 @@ const PreviewSpec kPreviews[] = {
      "Pans and sports look fluid (interpolated up to 60 fps max; sources >= 40 fps play natively). With LSFG 3.1, Low/High/Max map to 50%/75%/100% flow scale."},
     {SettingKey::MotionModel, EVO_RMLUI_PREVIEW_INFO,
      "Built-in uses EVO's fast block-matching interpolator. LSFG 3.1 runs Lossless Scaling's optical-flow model on the PS5 GPU (bring your own Lossless.dll to /data/evoplayer/lsfg/Lossless.dll or /mnt/usb0/Lossless.dll)."},
+    {SettingKey::LsfgOverlay, EVO_RMLUI_PREVIEW_DEBUG_OVERLAY,
+     "Shows a compact on-screen pill during LSFG 3.1 playback with source -> output FPS (e.g. 30->60 fps) and GPU frame time (ms)."},
     {SettingKey::RefreshRate, EVO_RMLUI_PREVIEW_REFRESH,
      "24 fps film plays more evenly on a 120 Hz output. The TV goes black briefly on each switch."},
     {SettingKey::MatchVideoRate, EVO_RMLUI_PREVIEW_MATCH_RATE,
@@ -268,8 +271,8 @@ const SettingKey kSystemKeys[] = {
  * nobody turns one on expecting a shipped feature, and they default to off.
  */
 const SettingKey kExperimentalKeys[] = {
-    SettingKey::MotionSmoothing, SettingKey::MotionModel, SettingKey::MatchVideoRate, SettingKey::DeepBlacks,
-    SettingKey::WebBrowser,
+    SettingKey::MotionSmoothing, SettingKey::MotionModel, SettingKey::LsfgOverlay,
+    SettingKey::MatchVideoRate, SettingKey::DeepBlacks, SettingKey::WebBrowser,
 };
 
 struct SectionSpec {
@@ -442,6 +445,20 @@ SettingDef makeDef(SettingKey key, ISettingsService* settings) {
             d.detail = "ONLY USED WHEN MOTION SMOOTHING IS ON";
         } else if (cur == 1 && !evo_agc_motion_smoothing_lsfg_available()) {
             d.detail = "LOSSLESS.DLL NOT FOUND (/DATA/EVOPLAYER/LSFG/LOSSLESS.DLL) - FALLS BACK TO BUILT-IN";
+        }
+        break;
+    }
+
+    case SettingKey::LsfgOverlay: {
+        const bool lsfgEnabled =
+            (settings->getMotionSmoothing() != MotionSmoothing::Off) &&
+            (settings->getMotionModel() == MotionModel::Lsfg3);
+        d = toggleDef(key, "LSFG PERFORMANCE HUD",
+                      "SHOW SOURCE -> OUTPUT FPS & GPU TIME (MS) DURING LSFG 3.1 PLAYBACK",
+                      "../icons/icon_activity.png", settings->isLsfgOverlayEnabled());
+        if (!lsfgEnabled) {
+            d.disabled = true;
+            d.detail = "ONLY USED WHEN MOTION SMOOTHING IS ON WITH LSFG 3.1";
         }
         break;
     }
@@ -1097,6 +1114,7 @@ void toggleSetting(SettingKey key) {
             fs->setSortFoldersFirst(st->isSortFoldersFirst());
         break;
     case SettingKey::DebugOverlay:     st->setDebugOverlayEnabled(!st->isDebugOverlayEnabled()); break;
+    case SettingKey::LsfgOverlay:      st->setLsfgOverlayEnabled(!st->isLsfgOverlayEnabled()); break;
     default: return;
     }
     evo_feedback(EVO_FB_TOGGLE);

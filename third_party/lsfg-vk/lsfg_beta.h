@@ -20,10 +20,23 @@ class LsfgShaders;
 constexpr size_t LSFG_BETA_STAGES = 5;
 constexpr size_t LSFG_BETA_OUTPUTS = 6;
 
+class LsfgBetaPasses {
+public:
+    LsfgBetaPasses() = default;
+    LsfgBetaPasses(const Device& device, const LsfgShaders& shaders);
+
+    [[nodiscard]] const LsfgPass& Get(size_t stage) const {
+        return passes[stage];
+    }
+
+private:
+    std::array<LsfgPass, LSFG_BETA_STAGES> passes;
+};
+
 class LsfgBeta {
 public:
     LsfgBeta() = default;
-    LsfgBeta(const Device& device, const LsfgShaders& shaders,
+    LsfgBeta(const Device& device, const LsfgBetaPasses& passes_,
              LsfgResources& resources, DescriptorPool& descriptor_pool,
              LsfgImageHistory& inputs);
 
@@ -34,9 +47,9 @@ public:
     }
 
 private:
+    const LsfgBetaPasses* passes{};
     LsfgImageHistory* inputs{};
 
-    std::array<LsfgPass, LSFG_BETA_STAGES> passes;
     std::array<VkDescriptorSet, LSFG_HISTORY_SLOTS> first_descriptor_sets{};
     std::array<VkDescriptorSet, LSFG_BETA_STAGES - 1> descriptor_sets{};
     DescriptorSets owned_sets;

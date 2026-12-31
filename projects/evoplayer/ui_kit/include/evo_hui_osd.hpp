@@ -45,6 +45,7 @@ class OsdScreen
     std::string badges_[9]; /* res hdr codec fps audio decoder upscale smooth deepblack */
     std::string audio_track_, sub_track_, music_codec_;
     std::string chapter_title_, scrub_chapter_title_, ends_at_, remaining_;   /* #150 / #151 */
+    std::string lsfg_hud_;
     std::vector<double> chapter_starts_;
     std::vector<std::string> sub_lines_, sub2_lines_;
     /* The music card's cover: our own copy, so it never dangles. */

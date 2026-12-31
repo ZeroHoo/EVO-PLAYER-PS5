@@ -73,6 +73,9 @@
     <!-- Dev FPS pill (#81) -->
     <div id="fps-pill"><span id="fps-value">0 FPS</span></div>
 
+    <!-- LSFG 3.1 performance HUD pill (source->output fps & GPU ms) -->
+    <div id="lsfg-hud-pill"><span id="lsfg-hud-value"></span></div>
+
     <!-- Playback diagnostic HUD (#81 / #63): live stream lines + telemetry graphs -->
     <div id="stats-hud">
         <div class="stats-title">PLAYBACK DIAGNOSTICS</div>

@@ -2938,6 +2938,27 @@ void EvoRmlApp::UpdatePlaybackState(const EvoPlaybackState& state) {
         if (Rml::Element* el_fps_val = m_playback_doc->GetElementById("fps-value"))
             el_fps_val->SetInnerRML(std::to_string(state.fps) + " FPS");
     }
+    if (Rml::Element* el_lsfg_pill = m_playback_doc->GetElementById("lsfg-hud-pill")) {
+        const bool show_lsfg = !state.lsfg_hud.empty();
+        el_lsfg_pill->SetProperty("display", show_lsfg ? "block" : "none");
+        el_lsfg_pill->SetClass("beside-fps", state.debug_overlay);
+        if (show_lsfg) {
+            if (Rml::Element* el_lsfg_val = m_playback_doc->GetElementById("lsfg-hud-value")) {
+                std::string rml;
+                rml.reserve(state.lsfg_hud.size() + 8);
+                for (char c : state.lsfg_hud) {
+                    switch (c) {
+                        case '&': rml += "&amp;"; break;
+                        case '<': rml += "&lt;";  break;
+                        case '>': rml += "&gt;";  break;
+                        default:  rml += c;       break;
+                    }
+                }
+                el_lsfg_val->SetInnerRML(rml);
+                el_lsfg_val->SetProperty("color", to_hex_rgb(m_theme.accent));
+            }
+        }
+    }
 
     // 3. Times & Progress
     double cur_pos = state.scrub_active ? state.scrub_target : state.position_sec;

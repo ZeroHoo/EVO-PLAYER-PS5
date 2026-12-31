@@ -914,6 +914,45 @@ bool skip_press(P& playback, const PlaybackSource& src, uint64_t now)
     return true;
 }
 
+bool isLsfgHudVisible() {
+    auto settings = Application::getInstance().getSettingsService();
+    auto playback = Application::getInstance().getPlaybackController();
+    return settings && playback && !playback->isMusicMode() &&
+           settings->isLsfgOverlayEnabled() &&
+           evo_agc_motion_smoothing_is_lsfg();
+}
+
+bool formatLsfgHud(char* out, size_t outSize) {
+    if (!out || outSize == 0) return false;
+    out[0] = '\0';
+    if (!isLsfgHudVisible()) return false;
+
+    const double srcFps = evo_pb_video_fps();
+    const int srcInt = (srcFps > 0.5) ? static_cast<int>(srcFps + 0.5) : 0;
+    int outInt = evo_agc_motion_smoothing_output_fps();
+    if (outInt <= 0 && perf_render_fps > 0)
+        outInt = (perf_render_fps > 60) ? 60 : perf_render_fps;
+    const uint32_t gpuUs = evo_agc_motion_smoothing_gpu_us();
+
+    char fpsPart[32];
+    if (srcInt > 0 && outInt > 0)
+        std::snprintf(fpsPart, sizeof(fpsPart), "%d->%d fps", srcInt, outInt);
+    else if (srcInt > 0)
+        std::snprintf(fpsPart, sizeof(fpsPart), "%d->-- fps", srcInt);
+    else if (outInt > 0)
+        std::snprintf(fpsPart, sizeof(fpsPart), "-- -> %d fps", outInt);
+    else
+        std::snprintf(fpsPart, sizeof(fpsPart), "-- fps");
+
+    if (gpuUs > 0u) {
+        std::snprintf(out, outSize, "LSFG %s | %.1f ms",
+                      fpsPart, static_cast<double>(gpuUs) / 1000.0);
+    } else {
+        std::snprintf(out, outSize, "LSFG %s | -- ms", fpsPart);
+    }
+    return true;
+}
+
 } // namespace
 
 void PlayerScreen::setFolderQueue(const std::vector<std::string>& paths,
@@ -928,7 +967,7 @@ void PlayerScreen::setFolderQueue(const std::vector<std::string>& paths,
 }
 
 bool PlayerScreen::hasActiveOverlay() const {
-    if (m_osdVisibilityAlpha > 0 || m_showStatsForNerds || g_skip.shown >= 0) {
+    if (m_osdVisibilityAlpha > 0 || m_showStatsForNerds || g_skip.shown >= 0 || isLsfgHudVisible()) {
         return true;
     }
     if (prospero_subtitle_enabled) {
@@ -1423,9 +1462,16 @@ void PlayerScreen::feedPerformanceHud() {
     std::snprintf(l_perf, sizeof(l_perf), "RENDER %d fps  /  DECODE %d fps  /  DROPPED %llu",
                   perf_render_fps, perf_decode_fps,
                   static_cast<unsigned long long>(g_pp_pb.stats.frames_late_dropped));
-    std::snprintf(l_pipeline, sizeof(l_pipeline), "UPSCALER %s  /  SMOOTH %s  /  %s",
-                  evo_agc_upscale_label(), evo_agc_motion_smoothing_label(),
-                  evo_hw_model_name());
+    const uint32_t smGpuUs = evo_agc_motion_smoothing_gpu_us();
+    if (evo_agc_motion_smoothing_is_lsfg() && smGpuUs > 0u) {
+        std::snprintf(l_pipeline, sizeof(l_pipeline), "UPSCALER %s  /  SMOOTH %s (%.1f ms)  /  %s",
+                      evo_agc_upscale_label(), evo_agc_motion_smoothing_label(),
+                      static_cast<double>(smGpuUs) / 1000.0, evo_hw_model_name());
+    } else {
+        std::snprintf(l_pipeline, sizeof(l_pipeline), "UPSCALER %s  /  SMOOTH %s  /  %s",
+                      evo_agc_upscale_label(), evo_agc_motion_smoothing_label(),
+                      evo_hw_model_name());
+    }
     std::snprintf(l_queues, sizeof(l_queues), "QUEUES  video %d/96  audio %d/96  pcm %d",
                   packet_queue_count(&video_packet_queue),
                   packet_queue_count(&audio_packet_queue),
@@ -1517,6 +1563,9 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         prospero_secondary_subtitle_text_at(subtitleClockSeconds(), secondarySubText,
                                             sizeof(secondarySubText));
     }
+
+    char lsfgHudBuf[64] = {0};
+    const bool lsfgHudOn = formatLsfgHud(lsfgHudBuf, sizeof(lsfgHudBuf));
 
     if (m_osdVisibilityAlpha > 0 && evo_rmlui_is_initialized()) {
         std::string titleStr, metaStr;
@@ -1824,6 +1873,7 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         p.skip_label = g_skip.shown >= 0 ? g_skip.label.c_str() : nullptr;   /* #219 */
         p.fps = perf_render_fps;
         p.debug_overlay = evo_fps_counter_enabled();
+        p.lsfg_hud = lsfgHudOn ? lsfgHudBuf : nullptr;
         p.music_mode = playback->isMusicMode() ? 1 : 0;
         p.music_codec = "AUDIO";
         p.music_cover = playback->musicCover(&p.music_cover_w, &p.music_cover_h,
@@ -1877,7 +1927,7 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
             feedPerformanceHud();
         }
         evo_rmlui_render_playback_osd(framebuffer, width, height);
-    } else if ((activeSubText[0] || secondarySubText[0] || hasSubImage || g_skip.shown >= 0) && !playback->isMusicMode() &&
+    } else if ((activeSubText[0] || secondarySubText[0] || hasSubImage || g_skip.shown >= 0 || lsfgHudOn) && !playback->isMusicMode() &&
                evo_rmlui_is_initialized()) {
         evo_playback_osd_params_t p;
         std::memset(&p, 0, sizeof(p));
@@ -1908,6 +1958,7 @@ void PlayerScreen::render(uint32_t* framebuffer, int width, int height) {
         p.alpha = 255;
         p.fps = perf_render_fps;
         p.debug_overlay = evo_fps_counter_enabled();
+        p.lsfg_hud = lsfgHudOn ? lsfgHudBuf : nullptr;
 
         evo_rmlui_update_playback_params(&p);
         evo_rmlui_render_playback_osd(framebuffer, width, height);

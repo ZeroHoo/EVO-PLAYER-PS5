@@ -84,6 +84,8 @@ typedef struct {
     /* GL-5 (#81): dev FPS pill (#fps-pill), independent of the OSD chrome. */
     int fps;
     int debug_overlay;
+    /* LSFG 3.1 compact performance pill ("LSFG 30->60 fps | 3.0 ms"), NULL/"" hides. */
+    const char* lsfg_hud;
     /* GL-5 (#81): audio-only playback shows the NOW PLAYING visualiser
      * (#music-view) instead of the video-centric centre overlay / captions. */
     int music_mode;

@@ -96,6 +96,7 @@ struct LsfgState {
 
     lsfg::Device lsfg_dev;
     std::unique_ptr<lsfg::LsfgShaders> shaders;
+    std::unique_ptr<lsfg::LsfgPipelines> pipelines;
 
     /* 3 tiny 8x8 dummy images whose views carry EVO's raw T# overrides. */
     lsfg::LsfgImage dummy_frame[2];
@@ -445,11 +446,29 @@ int evo_lsfg_mod_ensure_chain(uint32_t src_w, uint32_t src_h, float flow_scale)
 
     destroy_chain();
     g_st.lsfg_dev.error.clear();
-    g_wf_seen = g_wf_codes = g_wf_sites = 0;
+
+    bool compiled_now = false;
+    if (!g_st.pipelines) {
+        g_wf_seen = g_wf_codes = g_wf_sites = 0;
+        g_st.pipelines = std::make_unique<lsfg::LsfgPipelines>(g_st.lsfg_dev, *g_st.shaders);
+        if (!g_st.lsfg_dev.Ok() || !g_st.pipelines) {
+            const std::string err = g_st.lsfg_dev.error.empty() ? "LsfgPipelines compile failed" : g_st.lsfg_dev.error;
+            g_st.pipelines.reset();
+            set_error(err);
+            return -3;
+        }
+        compiled_now = true;
+        if (g_wf_sites > 0u) {
+            log_msg(0, "compiled %u shared LSFG pipelines (wavefix: %u/%u, %u sites)",
+                    g_wf_seen, g_wf_codes, g_wf_seen, g_wf_sites);
+        } else {
+            log_msg(0, "compiled %u shared LSFG pipelines", g_wf_seen);
+        }
+    }
 
     const VkExtent2D ext{src_w, src_h};
     g_st.chain = std::make_unique<lsfg::LsfgChain>(
-        g_st.lsfg_dev, *g_st.shaders, ext, VK_FORMAT_R8G8B8A8_UNORM, flow_scale,
+        g_st.lsfg_dev, *g_st.pipelines, ext, VK_FORMAT_R8G8B8A8_UNORM, flow_scale,
         g_st.dummy_frame[0].View(), g_st.dummy_frame[1].View(), g_st.dummy_out.View());
 
     if (!g_st.lsfg_dev.Ok() || !g_st.chain) {
@@ -467,9 +486,9 @@ int evo_lsfg_mod_ensure_chain(uint32_t src_w, uint32_t src_h, float flow_scale)
     g_st.last_fmt = -1;
     g_st.can_generate = false;
 
-    log_msg(0, "built LSFG chain %ux%u flow=%.0f%% (wavefix: %u/%u pipelines, %u sites)",
+    log_msg(0, "built LSFG chain %ux%u flow=%.0f%% (pipelines=%s)",
             src_w, src_h, static_cast<double>(flow_scale * 100.0f),
-            g_wf_codes, g_wf_seen, g_wf_sites);
+            compiled_now ? "compiled" : "reused");
     return 0;
 }
 
@@ -607,6 +626,7 @@ const char *evo_lsfg_mod_last_error(void)
 void evo_lsfg_mod_shutdown(void)
 {
     destroy_chain();
+    g_st.pipelines.reset();
     g_st.dummy_frame[0] = {};
     g_st.dummy_frame[1] = {};
     g_st.dummy_out = {};

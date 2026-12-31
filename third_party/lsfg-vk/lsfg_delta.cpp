@@ -25,54 +25,53 @@ constexpr u32 DISPATCH_TILE_SHIFT = 3;
 
 } // Anonymous namespace
 
-LsfgDelta::LsfgDelta(const Device& device,
-                     const LsfgShaders& shaders, LsfgResources& resources,
-                     DescriptorPool& descriptor_pool, LsfgImageHistory& inputs_,
-                     LsfgImage& flow_input_, LsfgImage* previous_gamma_, LsfgImage* previous1_,
-                     LsfgImage* previous2_)
-    : inputs{&inputs_}, flow_input{&flow_input_}, previous_gamma{previous_gamma_},
-      previous1{previous1_}, previous2{previous2_} {
+LsfgDeltaPasses::LsfgDeltaPasses(const Device& device, const LsfgShaders& shaders) {
     using namespace PerformanceShader;
 
-    passes[0] = LsfgPass(device, shaders, DELTA[0],
-                         {{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER},
-                          {2, VK_DESCRIPTOR_TYPE_SAMPLER},
-                          {5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
-                          {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
-    passes[1] = LsfgPass(device, shaders, DELTA[1],
+    passes[0] = LsfgPass(device, shaders, DELTA[1],
                          {{1, VK_DESCRIPTOR_TYPE_SAMPLER},
                           {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                           {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
-    passes[2] = LsfgPass(device, shaders, DELTA[2],
+    passes[1] = LsfgPass(device, shaders, DELTA[2],
                          {{1, VK_DESCRIPTOR_TYPE_SAMPLER},
                           {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                           {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
-    passes[3] = LsfgPass(device, shaders, DELTA[3],
+    passes[2] = LsfgPass(device, shaders, DELTA[3],
                          {{1, VK_DESCRIPTOR_TYPE_SAMPLER},
                           {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                           {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
-    passes[4] = LsfgPass(device, shaders, DELTA[4],
+    passes[3] = LsfgPass(device, shaders, DELTA[4],
                          {{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER},
                           {2, VK_DESCRIPTOR_TYPE_SAMPLER},
                           {4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                           {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
-    passes[5] = LsfgPass(device, shaders, DELTA[5],
+    passes[4] = LsfgPass(device, shaders, DELTA[5],
                          {{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER},
                           {2, VK_DESCRIPTOR_TYPE_SAMPLER},
                           {6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                           {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
     for (size_t i = 6; i < LSFG_DELTA_STAGES - 1; ++i) {
-        passes[i] = LsfgPass(device, shaders, DELTA[i],
-                             {{1, VK_DESCRIPTOR_TYPE_SAMPLER},
-                              {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
-                              {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+        passes[i - 1] = LsfgPass(device, shaders, DELTA[i],
+                                 {{1, VK_DESCRIPTOR_TYPE_SAMPLER},
+                                  {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
+                                  {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
     }
-    passes[9] = LsfgPass(device, shaders, DELTA[9],
+    passes[8] = LsfgPass(device, shaders, DELTA[9],
                          {{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER},
                           {2, VK_DESCRIPTOR_TYPE_SAMPLER},
                           {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                           {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+}
 
+LsfgDelta::LsfgDelta(const Device& device,
+                     const LsfgPass& first_pass_, const LsfgDeltaPasses& passes_,
+                     LsfgResources& resources,
+                     DescriptorPool& descriptor_pool, LsfgImageHistory& inputs_,
+                     LsfgImage& flow_input_, LsfgImage* previous_gamma_, LsfgImage* previous1_,
+                     LsfgImage* previous2_)
+    : first_pass{&first_pass_}, passes{&passes_},
+      inputs{&inputs_}, flow_input{&flow_input_}, previous_gamma{previous_gamma_},
+      previous1{previous1_}, previous2{previous2_} {
     const VkExtent2D extent = (*inputs)[0][0].Extent();
     for (auto& image : temp1) {
         image = LsfgImage(device, extent);
@@ -86,16 +85,16 @@ LsfgDelta::LsfgDelta(const Device& device,
     std::vector<VkDescriptorSetLayout> layouts;
     for (size_t slot = 0; slot < LSFG_GENERATION_SLOTS; ++slot) {
         for (size_t i = 0; i < LSFG_HISTORY_SLOTS; ++i) {
-            layouts.push_back(passes[0].SetLayout());
+            layouts.push_back(Pass(0).SetLayout());
         }
         for (size_t i = 1; i <= 4; ++i) {
-            layouts.push_back(passes[i].SetLayout());
+            layouts.push_back(Pass(i).SetLayout());
         }
         for (size_t i = 0; i < LSFG_HISTORY_SLOTS; ++i) {
-            layouts.push_back(passes[5].SetLayout());
+            layouts.push_back(Pass(5).SetLayout());
         }
         for (size_t i = 6; i < LSFG_DELTA_STAGES; ++i) {
-            layouts.push_back(passes[i].SetLayout());
+            layouts.push_back(Pass(i).SetLayout());
         }
     }
     owned_sets = AllocateDescriptorSets(device, *descriptor_pool, layouts);
@@ -213,19 +212,19 @@ void LsfgDelta::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .WriteToRead(previous_gamma)
         .ReadToWriteAll(temp1)
         .Build();
-    passes[0].Bind(cmdbuf, pass.first_descriptor_sets[history]);
+    Pass(0).Bind(cmdbuf, pass.first_descriptor_sets[history]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf).WriteToReadAll(temp1).ReadToWriteAll(temp2).Build();
-    passes[1].Bind(cmdbuf, pass.descriptor_sets[0]);
+    Pass(1).Bind(cmdbuf, pass.descriptor_sets[0]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf).WriteToReadAll(temp2).ReadToWriteAll(temp1).Build();
-    passes[2].Bind(cmdbuf, pass.descriptor_sets[1]);
+    Pass(2).Bind(cmdbuf, pass.descriptor_sets[1]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf).WriteToReadAll(temp1).ReadToWriteAll(temp2).Build();
-    passes[3].Bind(cmdbuf, pass.descriptor_sets[2]);
+    Pass(3).Bind(cmdbuf, pass.descriptor_sets[2]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -234,7 +233,7 @@ void LsfgDelta::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .WriteToRead(*flow_input)
         .ReadToWrite(out_image1)
         .Build();
-    passes[4].Bind(cmdbuf, pass.descriptor_sets[3]);
+    Pass(4).Bind(cmdbuf, pass.descriptor_sets[3]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -244,7 +243,7 @@ void LsfgDelta::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .WriteToRead(previous1)
         .ReadToWriteAll(temp2)
         .Build();
-    passes[5].Bind(cmdbuf, pass.sixth_descriptor_sets[history]);
+    Pass(5).Bind(cmdbuf, pass.sixth_descriptor_sets[history]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -252,7 +251,7 @@ void LsfgDelta::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .ReadToWrite(temp1[0])
         .ReadToWrite(temp1[1])
         .Build();
-    passes[6].Bind(cmdbuf, pass.descriptor_sets[4]);
+    Pass(6).Bind(cmdbuf, pass.descriptor_sets[4]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -260,7 +259,7 @@ void LsfgDelta::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .WriteToRead(temp1[1])
         .ReadToWriteAll(temp2)
         .Build();
-    passes[7].Bind(cmdbuf, pass.descriptor_sets[5]);
+    Pass(7).Bind(cmdbuf, pass.descriptor_sets[5]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -268,7 +267,7 @@ void LsfgDelta::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .ReadToWrite(temp1[0])
         .ReadToWrite(temp1[1])
         .Build();
-    passes[8].Bind(cmdbuf, pass.descriptor_sets[6]);
+    Pass(8).Bind(cmdbuf, pass.descriptor_sets[6]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 
     LsfgBarriers(cmdbuf)
@@ -277,7 +276,7 @@ void LsfgDelta::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot) {
         .WriteToRead(previous2)
         .ReadToWrite(out_image2)
         .Build();
-    passes[9].Bind(cmdbuf, pass.descriptor_sets[7]);
+    Pass(9).Bind(cmdbuf, pass.descriptor_sets[7]);
     cmdbuf.Dispatch(groups_x, groups_y, 1);
 }
 

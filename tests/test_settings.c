@@ -117,6 +117,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc1.getAudioOutputChannels() == evo::AudioOutputChannels::Auto, "Initial AudioOutputChannels default mismatch");
     TEST_ASSERT(svc1.getMotionSmoothing() == evo::MotionSmoothing::Off, "Initial MotionSmoothing default mismatch");
     TEST_ASSERT(svc1.getMotionModel() == evo::MotionModel::BuiltIn, "Initial MotionModel default mismatch");
+    TEST_ASSERT(svc1.isLsfgOverlayEnabled() == false, "Initial LsfgOverlayEnabled default mismatch");
     TEST_ASSERT(svc1.getDeepBlacks() == evo::DeepBlacks::Off, "Initial DeepBlacks default mismatch");
     TEST_ASSERT(svc1.isAudioPassthroughEnabled() == false, "Initial AudioPassthroughEnabled default mismatch");
     TEST_ASSERT(svc1.isMatchVideoRateEnabled() == false, "Initial MatchVideoRateEnabled default mismatch");
@@ -158,6 +159,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     svc1.setAudioOutputChannels(evo::AudioOutputChannels::Stereo);
     svc1.setMotionSmoothing(evo::MotionSmoothing::Max);
     svc1.setMotionModel(evo::MotionModel::Lsfg3);
+    svc1.setLsfgOverlayEnabled(true);
     svc1.setDeepBlacks(evo::DeepBlacks::Low);
     svc1.setAudioPassthroughEnabled(true);
     svc1.setMatchVideoRateEnabled(true);
@@ -218,6 +220,7 @@ extern "C" void test_settings_save_load_roundtrip(void)
     TEST_ASSERT(svc2.getAudioOutputChannels() == evo::AudioOutputChannels::Stereo, "AudioOutputChannels round-trip mismatch");
     TEST_ASSERT(svc2.getMotionSmoothing() == evo::MotionSmoothing::Max, "MotionSmoothing round-trip mismatch");
     TEST_ASSERT(svc2.getMotionModel() == evo::MotionModel::Lsfg3, "MotionModel round-trip mismatch (line 50)");
+    TEST_ASSERT(svc2.isLsfgOverlayEnabled() == true, "LsfgOverlayEnabled round-trip mismatch (line 51)");
     TEST_ASSERT(svc2.getDeepBlacks() == evo::DeepBlacks::Low, "DeepBlacks round-trip mismatch");
     TEST_ASSERT(svc2.isAudioPassthroughEnabled() == true, "AudioPassthroughEnabled round-trip mismatch");
     TEST_ASSERT(svc2.isMatchVideoRateEnabled() == true, "MatchVideoRateEnabled round-trip mismatch");
@@ -480,6 +483,7 @@ extern "C" void test_settings_legacy_compat(void)
     TEST_ASSERT(svc45.getSecondarySubtitleBackground() == 0, "Missing 47th line must keep default BOX (0)");
     TEST_ASSERT(!svc45.isAiRestoreEnabled(), "Missing 49th line must keep AI RESTORE off");
     TEST_ASSERT(svc45.getMotionModel() == evo::MotionModel::BuiltIn, "Missing 50th line must default MotionModel to BuiltIn");
+    TEST_ASSERT(svc45.isLsfgOverlayEnabled() == false, "Missing 51st line must default LsfgOverlayEnabled to false");
 
     /*
      * Test legacy 49-line file (has AI RESTORE at line 49, lacks line 50 MotionModel).
@@ -501,6 +505,7 @@ extern "C" void test_settings_legacy_compat(void)
     TEST_ASSERT(svc49.getMotionSmoothing() == evo::MotionSmoothing::Max, "49-line legacy motionSmoothing Max mismatch");
     TEST_ASSERT(svc49.isAiRestoreEnabled(), "49-line legacy aiRestore mismatch");
     TEST_ASSERT(svc49.getMotionModel() == evo::MotionModel::BuiltIn, "Missing 50th line must default MotionModel to BuiltIn");
+    TEST_ASSERT(svc49.isLsfgOverlayEnabled() == false, "Missing 51st line must default LsfgOverlayEnabled to false");
 
     TEST_PASS();
 }

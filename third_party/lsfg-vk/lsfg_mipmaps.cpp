@@ -26,19 +26,21 @@ constexpr u32 DISPATCH_TILE_SHIFT = 6;
 
 } // Anonymous namespace
 
-LsfgMipmaps::LsfgMipmaps(const Device& device,
-                         const LsfgShaders& shaders, LsfgResources& resources,
-                         DescriptorPool& descriptor_pool, LsfgImagePair& frames_,
-                         f32 flow_scale)
-    : frames{&frames_} {
+LsfgPass LsfgMipmaps::CreatePass(const Device& device, const LsfgShaders& shaders) {
     using namespace PerformanceShader;
 
-    pass = LsfgPass(device, shaders, MIPMAPS,
+    return LsfgPass(device, shaders, MIPMAPS,
                     {{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER},
                      {1, VK_DESCRIPTOR_TYPE_SAMPLER},
                      {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                      {LSFG_MIP_LEVELS, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+}
 
+LsfgMipmaps::LsfgMipmaps(const Device& device,
+                         const LsfgPass& pass_, LsfgResources& resources,
+                         DescriptorPool& descriptor_pool, LsfgImagePair& frames_,
+                         f32 flow_scale)
+    : pass{&pass_}, frames{&frames_} {
     const VkExtent2D input_extent = (*frames)[0].Extent();
     flow_extent = VkExtent2D{
         .width = std::max(1u, static_cast<u32>(static_cast<f32>(input_extent.width) * flow_scale)),
@@ -53,7 +55,7 @@ LsfgMipmaps::LsfgMipmaps(const Device& device,
         out_images[i] = LsfgImage(device, level_extent, LsfgFlowFormat());
     }
 
-    const std::vector<VkDescriptorSetLayout> layouts(descriptor_sets.size(), pass.SetLayout());
+    const std::vector<VkDescriptorSetLayout> layouts(descriptor_sets.size(), pass->SetLayout());
     owned_sets = AllocateDescriptorSets(device, *descriptor_pool, layouts);
 
     const VkSampler sampler = resources.GetSampler();
@@ -75,7 +77,7 @@ void LsfgMipmaps::Dispatch(CommandBuffer cmdbuf, u64 frame_count) {
 
     LsfgBarriers(cmdbuf).WriteToRead((*frames)[slot]).ReadToWriteAll(out_images).Build();
 
-    pass.Bind(cmdbuf, descriptor_sets[slot]);
+    pass->Bind(cmdbuf, descriptor_sets[slot]);
     cmdbuf.Dispatch(GroupCount(flow_extent.width), GroupCount(flow_extent.height), 1);
 }
 

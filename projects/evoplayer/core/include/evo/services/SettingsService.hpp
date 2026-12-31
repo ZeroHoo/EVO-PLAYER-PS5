@@ -88,6 +88,9 @@ public:
     void setMotionModel(MotionModel model) override { m_motionModel = model; }
     const char* getMotionModelName(MotionModel model) const override;
 
+    bool isLsfgOverlayEnabled() const override { return m_lsfgOverlayEnabled; }
+    void setLsfgOverlayEnabled(bool enabled) override { m_lsfgOverlayEnabled = enabled; }
+
     DeepBlacks getDeepBlacks() const override { return m_deepBlacks; }
     void setDeepBlacks(DeepBlacks mode) override { m_deepBlacks = mode; }
     const char* getDeepBlacksName(DeepBlacks mode) const override;
@@ -184,6 +187,7 @@ private:
     bool m_aiRestoreEnabled = false;
     MotionSmoothing m_motionSmoothing = MotionSmoothing::Off;
     MotionModel m_motionModel = MotionModel::BuiltIn;
+    bool m_lsfgOverlayEnabled = false;
     DeepBlacks m_deepBlacks = DeepBlacks::Off;
     RefreshRateMode m_refreshRateMode = RefreshRateMode::Off;
     HdrOutputMode m_hdrOutputMode = HdrOutputMode::Auto;

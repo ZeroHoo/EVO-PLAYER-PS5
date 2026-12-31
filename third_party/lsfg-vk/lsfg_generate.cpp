@@ -25,25 +25,27 @@ constexpr u32 DISPATCH_TILE_SHIFT = 4;
 
 } // Anonymous namespace
 
-LsfgGenerate::LsfgGenerate(const Device& device, const LsfgShaders& shaders,
-                           LsfgResources& resources, DescriptorPool& descriptor_pool,
-                           LsfgImagePair& frames_, LsfgImage& motion_, LsfgImage& detail1_,
-                           LsfgImage& detail2_)
-    : frames{&frames_}, motion{&motion_}, detail1{&detail1_}, detail2{&detail2_} {
+LsfgPass LsfgGenerate::CreatePass(const Device& device, const LsfgShaders& shaders) {
     using namespace PerformanceShader;
 
-    pass = LsfgPass(device, shaders, GENERATE,
+    return LsfgPass(device, shaders, GENERATE,
                     {{1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER},
                      {2, VK_DESCRIPTOR_TYPE_SAMPLER},
                      {5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE},
                      {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE}});
+}
 
+LsfgGenerate::LsfgGenerate(const Device& device, const LsfgPass& pass_,
+                           LsfgResources& resources, DescriptorPool& descriptor_pool,
+                           LsfgImagePair& frames_, LsfgImage& motion_, LsfgImage& detail1_,
+                           LsfgImage& detail2_)
+    : pass{&pass_}, frames{&frames_}, motion{&motion_}, detail1{&detail1_}, detail2{&detail2_} {
     sampler = resources.GetSampler();
     edge_sampler =
         resources.GetSampler(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_COMPARE_OP_ALWAYS, false);
 
     const std::vector<VkDescriptorSetLayout> layouts(
-        LSFG_GENERATION_SLOTS * LSFG_MAX_TARGETS * 2, pass.SetLayout());
+        LSFG_GENERATION_SLOTS * LSFG_MAX_TARGETS * 2, pass->SetLayout());
     owned_sets = AllocateDescriptorSets(device, *descriptor_pool, layouts);
 
     size_t next = 0;
@@ -93,7 +95,7 @@ void LsfgGenerate::Dispatch(CommandBuffer cmdbuf, u64 frame_count, size_t slot, 
         .DiscardToWrite(image)
         .Build();
 
-    pass.Bind(cmdbuf, entry.descriptor_sets[frame_count % entry.descriptor_sets.size()]);
+    pass->Bind(cmdbuf, entry.descriptor_sets[frame_count % entry.descriptor_sets.size()]);
     cmdbuf.Dispatch(GroupCount(extent.width), GroupCount(extent.height), 1);
     // PS5SX2: Eden's barrier for its swapchain image (to colour attachment / transfer) is left to the caller: PS5SX2
     // samples the generated frame in its present pass (GSDeviceVK.cpp moves it to ShaderReadOnly).

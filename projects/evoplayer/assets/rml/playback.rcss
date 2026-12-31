@@ -466,6 +466,31 @@ div, span, p {
     letter-spacing: 0.5dp;
 }
 
+/* LSFG 3.1 performance HUD pill — top-right, independent of OSD chrome */
+#lsfg-hud-pill {
+    display: none;
+    position: absolute;
+    top: 12dp;
+    right: 12dp;
+    background-color: #000000c8;
+    border-width: 1dp;
+    border-color: #38bdf866;
+    border-radius: 8dp;
+    padding: 4dp 12dp;
+    z-index: 8;
+}
+
+#lsfg-hud-pill.beside-fps {
+    right: 116dp;
+}
+
+#lsfg-hud-value {
+    font-size: 15dp;
+    font-weight: bold;
+    color: #38bdf8;
+    letter-spacing: 0.5dp;
+}
+
 /* Playback diagnostic HUD (#81 / #63) */
 #stats-hud {
     display: none;

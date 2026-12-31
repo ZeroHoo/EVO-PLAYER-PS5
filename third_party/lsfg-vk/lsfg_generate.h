@@ -20,9 +20,11 @@ class LsfgShaders;
 class LsfgGenerate {
 public:
     LsfgGenerate() = default;
-    LsfgGenerate(const Device& device, const LsfgShaders& shaders, LsfgResources& resources,
+    LsfgGenerate(const Device& device, const LsfgPass& pass, LsfgResources& resources,
                  DescriptorPool& descriptor_pool, LsfgImagePair& frames, LsfgImage& motion,
                  LsfgImage& detail1, LsfgImage& detail2);
+
+    static LsfgPass CreatePass(const Device& device, const LsfgShaders& shaders);
 
     void SetTarget(const Device& device, size_t slot, u32 target, VkImageView view);
 
@@ -40,6 +42,7 @@ private:
         VkBuffer buffer{};
     };
 
+    const LsfgPass* pass{};
     LsfgImagePair* frames{};
     LsfgImage* motion{};
     LsfgImage* detail1{};
@@ -47,7 +50,6 @@ private:
     VkSampler sampler{};
     VkSampler edge_sampler{};
 
-    LsfgPass pass;
     std::array<Generation, LSFG_GENERATION_SLOTS> generations{};
     DescriptorSets owned_sets;
 };

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 
 #include "lsfg_alpha.h"
 #include "lsfg_beta.h"
@@ -25,12 +26,27 @@ class LsfgShaders;
 
 constexpr size_t LSFG_DELTA_INSTANCES = 3;
 
+// Shared, resolution-independent compute pipelines (25 unique shaders -> 25 pipelines,
+// compiled once per session instead of 76 pipelines on every resolution/flow-scale rebuild).
+struct LsfgPipelines {
+    LsfgPipelines(const Device& device, const LsfgShaders& shaders);
+    LsfgPipelines(const LsfgPipelines&) = delete;
+    LsfgPipelines& operator=(const LsfgPipelines&) = delete;
+
+    LsfgPass mipmaps;
+    LsfgAlphaPasses alpha;
+    LsfgBetaPasses beta;
+    LsfgGammaPasses gamma;
+    LsfgDeltaPasses delta;
+    LsfgPass generate;
+};
+
 class LsfgChain {
 public:
     LsfgChain(const Device& device, const LsfgShaders& shaders,
               VkExtent2D extent, VkFormat format, f32 flow_scale);
-    // EVO Player: zero-copy chain using borrowed external frame views and output view (raw T# via ps5vk).
-    LsfgChain(const Device& device, const LsfgShaders& shaders,
+    // EVO Player: zero-copy chain reusing pre-compiled shared pipelines and borrowed views.
+    LsfgChain(const Device& device, const LsfgPipelines& pipelines,
               VkExtent2D extent, VkFormat format, f32 flow_scale,
               VkImageView frame_view_0, VkImageView frame_view_1,
               VkImageView output_view);
@@ -84,6 +100,8 @@ public:
     }
 
 private:
+    std::unique_ptr<LsfgPipelines> owned_pipelines;
+    const LsfgPipelines* pipelines{};
     LsfgResources resources;
     DescriptorPool descriptor_pool;
     LsfgImage null_image; // PS5SX2
@@ -91,7 +109,6 @@ private:
 
     LsfgImagePair frames;
     LsfgMipmaps mipmaps;
-    LsfgAlphaPasses alpha_passes;
     std::array<LsfgAlpha, LSFG_MIP_LEVELS> alpha;
     LsfgBeta beta;
     std::array<LsfgGamma, LSFG_MIP_LEVELS> gamma;

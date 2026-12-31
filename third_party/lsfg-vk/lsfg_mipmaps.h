@@ -22,9 +22,11 @@ constexpr size_t LSFG_MIP_LEVELS = 7;
 class LsfgMipmaps {
 public:
     LsfgMipmaps() = default;
-    LsfgMipmaps(const Device& device, const LsfgShaders& shaders,
+    LsfgMipmaps(const Device& device, const LsfgPass& pass,
                 LsfgResources& resources, DescriptorPool& descriptor_pool,
                 LsfgImagePair& frames, f32 flow_scale);
+
+    static LsfgPass CreatePass(const Device& device, const LsfgShaders& shaders);
 
     void Dispatch(CommandBuffer cmdbuf, u64 frame_count);
 
@@ -33,9 +35,9 @@ public:
     }
 
 private:
+    const LsfgPass* pass{};
     LsfgImagePair* frames{};
 
-    LsfgPass pass;
     std::array<VkDescriptorSet, 2> descriptor_sets{};
     DescriptorSets owned_sets;
 
