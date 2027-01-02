@@ -22,7 +22,7 @@ echo "==> [2/4] Running host unit tests (including test_webdav_all)..."
 docker compose run --rm ps5-dev ./tests/run_tests.sh
 
 echo "==> [3/4] Building fake-signed PS5 .pkg inside pinned Docker toolchain..."
-docker compose run --rm ps5-dev ./scripts/package-app.sh --pkg
+docker compose run --rm ps5-dev ./scripts/package-app.sh --clean --pkg
 
 SRC_PKG="${REPO_ROOT}/output/app/PPSA99039.pkg"
 DST_PKG="${OUT_DIR}/EVOPlayer-${VER}-webdav.pkg"

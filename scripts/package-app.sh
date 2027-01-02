@@ -818,6 +818,7 @@ if (( PKG )); then
     rm -f -- "${APPDIR}/evo-pkg-install"
     (( pkg_rc == 0 )) || die "ps5-pkgkit build failed"
     "${PKGKIT}" verify "${PKG_IMG}" || die "ps5-pkgkit verify failed for ${PKG_IMG}"
+    python3 "${REPO_ROOT}/tools/verify_pkg_naps.py" "${PKG_IMG}" || die "NAPS/Kraken hardware verification failed for ${PKG_IMG}"
     ok "pkg: ${PKG_IMG#"${REPO_ROOT}/"}  ($(stat -c %s "${PKG_IMG}") bytes)"
 fi
 

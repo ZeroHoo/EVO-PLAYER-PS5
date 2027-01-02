@@ -39,14 +39,16 @@ fi
 VENV="${DIR}/.venv-linux"
 PY="${VENV}/bin/python"
 STAMP="${VENV}/.evo-version"
+PATCH_STAMP="${VERSION}-evo1"
 if [[ ! -x "${PY}" ]]; then
     rm -rf -- "${VENV}"
     python3 -m venv "${VENV}" || { echo "python3-venv is required" >&2; exit 2; }
 fi
-if [[ ! -f "${STAMP}" || "$(<"${STAMP}")" != "${VERSION}" ]]; then
+if [[ ! -f "${STAMP}" || "$(<"${STAMP}")" != "${PATCH_STAMP}" ]]; then
     "${PY}" -m pip install --disable-pip-version-check --quiet --no-index --no-deps \
         --force-reinstall "${DIR}/${WHEEL}" >&2
-    printf '%s\n' "${VERSION}" > "${STAMP}"
+    python3 "${ROOT}/tools/patch_pkgkit.py" "${PY}" >&2
+    printf '%s\n' "${PATCH_STAMP}" > "${STAMP}"
 fi
 
 RUNNER="${DIR}/.pkgkit-run"
